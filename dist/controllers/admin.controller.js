@@ -17,6 +17,7 @@ exports.updateCustomer = updateCustomer;
 exports.deleteCustomer = deleteCustomer;
 exports.createPaymentLink = createPaymentLink;
 exports.listCustomerPaymentLinks = listCustomerPaymentLinks;
+exports.syncCustomerPaymentLinksEndpoint = syncCustomerPaymentLinksEndpoint;
 exports.createPayout = createPayout;
 exports.listCustomerPayouts = listCustomerPayouts;
 exports.refundNow = refundNow;
@@ -382,7 +383,9 @@ async function deleteCustomerDocument(req, res) {
 }
 async function getCustomer(req, res) {
     try {
-        const customer = await prisma_1.prisma.customer.findUnique({ where: { id: req.params.id } });
+        const customerId = req.params.id;
+        await (0, paymentLink_service_1.syncCustomerPaymentLinks)(customerId);
+        const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
         }
@@ -581,13 +584,34 @@ async function createPaymentLink(req, res) {
 // that process, it does not activate anything itself.
 async function listCustomerPaymentLinks(req, res) {
     try {
+        const customerId = req.params.id;
+        await (0, paymentLink_service_1.syncCustomerPaymentLinks)(customerId);
         const paymentLinks = await prisma_1.prisma.paymentLinkRequest.findMany({
-            where: { customerId: req.params.id },
+            where: { customerId },
             orderBy: { createdAt: "desc" }
         });
         // amount is a Prisma Decimal — JSON.stringify would otherwise serialize
         // it as a string (e.g. "3.50") instead of a number.
         res.json({ success: true, paymentLinks: paymentLinks.map((p) => ({ ...p, amount: Number(p.amount) })) });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+}
+async function syncCustomerPaymentLinksEndpoint(req, res) {
+    try {
+        const customerId = req.params.id;
+        await (0, paymentLink_service_1.syncCustomerPaymentLinks)(customerId);
+        const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
+        const paymentLinks = await prisma_1.prisma.paymentLinkRequest.findMany({
+            where: { customerId },
+            orderBy: { createdAt: "desc" }
+        });
+        res.json({
+            success: true,
+            customer,
+            paymentLinks: paymentLinks.map((p) => ({ ...p, amount: Number(p.amount) }))
+        });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -682,7 +706,8 @@ async function markPaymentLinkAsPaid(req, res) {
         if (!updated) {
             return res.status(404).json({ success: false, message: "Payment link not found" });
         }
-        res.json({ success: true, paymentLink: updated });
+        const customer = await prisma_1.prisma.customer.findUnique({ where: { id: updated.customerId } });
+        res.json({ success: true, paymentLink: updated, customer });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -699,6 +724,7 @@ async function changePlan(req, res) {
             return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
         }
         const customerId = req.params.id;
+        await (0, paymentLink_service_1.syncCustomerPaymentLinks)(customerId);
         const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
