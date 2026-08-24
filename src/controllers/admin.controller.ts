@@ -507,6 +507,8 @@ export async function deleteCustomer(req: Request, res: Response): Promise<any> 
       prisma.returnProcessEvent.deleteMany({ where: { customerId } }),
       prisma.paymentLinkRequest.deleteMany({ where: { customerId } }),
       prisma.customerPayout.deleteMany({ where: { customerId } }),
+      prisma.moneyTransaction.deleteMany({ where: { customerId } }),
+      prisma.locationChangeRequest.deleteMany({ where: { customerId } }),
       prisma.customer.delete({ where: { id: customerId } }),
     ]);
     res.json({ success: true, message: "Customer deleted" });

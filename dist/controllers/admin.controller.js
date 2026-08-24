@@ -113,10 +113,10 @@ async function getStats(req, res) {
         // whole condition. Deliberately NOT keyed off subscriptionStatus or
         // Invoice rows: subscriptionStatus flips to CANCELLED the moment a
         // return is *requested*, well before any refund happens, so it can't
-        // tell an in-progress return apart from a completed one; and a
-        // manually/offline-created customer (admin.controller.createCustomer)
-        // never gets a SECURITY_DEPOSIT invoice at all, so relying on Invoice
-        // rows silently excluded them.
+        // tell an in-progress return apart from a completed one; and customers
+        // created before createCustomer started generating a SECURITY_DEPOSIT
+        // invoice for offline signups have no Invoice row at all, so relying on
+        // Invoice rows would silently exclude them.
         const subscriberWhere = { paymentStatus: { not: "REFUNDED" } };
         const [totalCustomers, totalSubscribers, twelveMonthCustomers, twentyFourMonthCustomers, rentalPaidInvoices, rentalDue, returnsInitiated, refundedInvoices, rentalRevenueAgg, totalDepositsAgg, assetsReceived] = await Promise.all([
             prisma_1.prisma.customer.count({ where: { createdAt: range } }),
@@ -261,11 +261,12 @@ async function deleteDraft(req, res) {
 // the UI.
 async function createCustomer(req, res) {
     try {
-        const { fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType } = req.body;
+        const { fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, depositPaymentMethod, depositTransactionId } = req.body;
         if (!fullName || !mobileNumber || !email || !addressLine1 || !city || !state || !pincode || !planDuration || !houseType) {
             return res.status(400).json({ success: false, message: "Please fill in all required fields." });
         }
         const files = req.files;
+        const parsedPlanDuration = parseInt(planDuration);
         const customer = await prisma_1.prisma.customer.create({
             data: {
                 fullName,
@@ -276,7 +277,7 @@ async function createCustomer(req, res) {
                 city,
                 state,
                 pincode,
-                planDuration: parseInt(planDuration),
+                planDuration: parsedPlanDuration,
                 houseType,
                 paymentStatus: "COMPLETED",
                 aadharFrontImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "aadharFrontFile") : null,
@@ -286,7 +287,20 @@ async function createCustomer(req, res) {
                 residenceDocUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "residenceFile") : null
             }
         });
-        res.json({ success: true, customer });
+        // paymentStatus is set to COMPLETED above (the admin is recording a
+        // deposit already collected offline), so a matching SECURITY_DEPOSIT
+        // invoice must be created here too — otherwise this customer would have
+        // no receipt at all, unlike the online Razorpay flow (registration.service).
+        const invoice = await (0, invoice_service_1.createInvoice)({
+            type: "SECURITY_DEPOSIT",
+            customerId: customer.id,
+            productType: "Refundable Security Deposit",
+            amount: (0, planPricing_1.securityDepositAmount)(parsedPlanDuration),
+            paymentMethod: depositPaymentMethod || "Cash",
+            transactionId: depositTransactionId || null,
+            status: "FUNDED"
+        });
+        res.json({ success: true, customer, invoiceId: invoice.id });
     }
     catch (error) {
         if (error.code === "P2002") {
@@ -487,6 +501,8 @@ async function deleteCustomer(req, res) {
             prisma_1.prisma.returnProcessEvent.deleteMany({ where: { customerId } }),
             prisma_1.prisma.paymentLinkRequest.deleteMany({ where: { customerId } }),
             prisma_1.prisma.customerPayout.deleteMany({ where: { customerId } }),
+            prisma_1.prisma.moneyTransaction.deleteMany({ where: { customerId } }),
+            prisma_1.prisma.locationChangeRequest.deleteMany({ where: { customerId } }),
             prisma_1.prisma.customer.delete({ where: { id: customerId } }),
         ]);
         res.json({ success: true, message: "Customer deleted" });
