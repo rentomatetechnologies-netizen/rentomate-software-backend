@@ -16,7 +16,8 @@ router.post("/admin/customers", requireAdmin_1.requireAdmin, upload_middleware_1
     { name: "aadharBackFile", maxCount: 1 },
     { name: "panFrontFile", maxCount: 1 },
     { name: "panBackFile", maxCount: 1 },
-    { name: "residenceFile", maxCount: 1 }
+    { name: "residenceFile", maxCount: 1 },
+    { name: "installationProofFile", maxCount: 1 }
 ]), admin_controller_1.createCustomer);
 router.get("/admin/customers/:id", requireAdmin_1.requireAdmin, admin_controller_1.getCustomer);
 router.get("/admin/customers/:id/upi-vpa", requireAdmin_1.requireAdmin, admin_controller_1.getCustomerUpiVpa);

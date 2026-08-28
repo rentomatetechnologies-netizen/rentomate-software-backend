@@ -287,7 +287,8 @@ export async function createCustomer(req: Request, res: Response): Promise<any> 
         aadharBackImageUrl: files ? buildFileUrl(files, "aadharBackFile") : null,
         panFrontImageUrl: files ? buildFileUrl(files, "panFrontFile") : null,
         panBackImageUrl: files ? buildFileUrl(files, "panBackFile") : null,
-        residenceDocUrl: files ? buildFileUrl(files, "residenceFile") : null
+        residenceDocUrl: files ? buildFileUrl(files, "residenceFile") : null,
+        installationProofUrl: files ? buildFileUrl(files, "installationProofFile") : null
       }
     });
 

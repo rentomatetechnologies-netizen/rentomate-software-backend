@@ -24,11 +24,11 @@ model Customer {
   houseType    String // "permanent" or "rent"
 
   // Document references (S3 URLs, file paths, etc.)
-  aadharFrontImageUrl String?
-  aadharBackImageUrl  String?
-  panFrontImageUrl    String?
-  panBackImageUrl     String?
-  residenceDocUrl     String? // EB Bill or Rental Agreement
+  aadharFrontImageUrl  String?
+  aadharBackImageUrl   String?
+  panFrontImageUrl     String?
+  panBackImageUrl      String?
+  residenceDocUrl      String? // EB Bill or Rental Agreement
   installationProofUrl String? // Investigation/installation form photo, uploaded after the machine is installed
 
   // Payment info
@@ -251,11 +251,12 @@ model CustomerDraft {
   houseType        String?
   residenceDocType String?
 
-  aadharFrontImageUrl String?
-  aadharBackImageUrl  String?
-  panFrontImageUrl    String?
-  panBackImageUrl     String?
-  residenceDocUrl     String?
+  aadharFrontImageUrl  String?
+  aadharBackImageUrl   String?
+  panFrontImageUrl     String?
+  panBackImageUrl      String?
+  residenceDocUrl      String?
+  installationProofUrl String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

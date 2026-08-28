@@ -285,7 +285,8 @@ async function createCustomer(req, res) {
                 aadharBackImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "aadharBackFile") : null,
                 panFrontImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "panFrontFile") : null,
                 panBackImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "panBackFile") : null,
-                residenceDocUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "residenceFile") : null
+                residenceDocUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "residenceFile") : null,
+                installationProofUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "installationProofFile") : null
             }
         });
         // paymentStatus is set to COMPLETED above (the admin is recording a
