@@ -322,7 +322,8 @@ const DOCUMENT_UPLOAD_FIELDS: Record<string, string> = {
   panFrontFile: "panFrontImageUrl",
   panBackFile: "panBackImageUrl",
   residenceFile: "residenceDocUrl",
-  planChangeRefundProofFile: "planChangeRefundProofUrl"
+  planChangeRefundProofFile: "planChangeRefundProofUrl",
+  installationProofFile: "installationProofUrl"
 };
 const DOCUMENT_DB_FIELDS = new Set(Object.values(DOCUMENT_UPLOAD_FIELDS));
 

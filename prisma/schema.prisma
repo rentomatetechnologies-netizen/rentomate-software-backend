@@ -29,6 +29,7 @@ model Customer {
   panFrontImageUrl    String?
   panBackImageUrl     String?
   residenceDocUrl     String? // EB Bill or Rental Agreement
+  installationProofUrl String? // Investigation/installation form photo, uploaded after the machine is installed
 
   // Payment info
   paymentStatus     String  @default("PENDING") // PENDING, COMPLETED, FAILED

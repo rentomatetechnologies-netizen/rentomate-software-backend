@@ -1,13 +1,13 @@
 // Fixed business rule per plan length — not something we trust the client to
 // tell us for a financial document (deposit) or billing (monthly rental).
 const SECURITY_DEPOSIT_AMOUNTS: Record<number, number> = {
-  12: 3,
-  24: 4
+  12: 2999,
+  24: 3999
 };
 
 const RENTAL_AMOUNTS: Record<number, number> = {
-  12: 2,
-  24: 1
+  12: 699,
+  24: 449
 };
 
 export function securityDepositAmount(planDuration: number): number {

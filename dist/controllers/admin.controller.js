@@ -318,7 +318,8 @@ const DOCUMENT_UPLOAD_FIELDS = {
     panFrontFile: "panFrontImageUrl",
     panBackFile: "panBackImageUrl",
     residenceFile: "residenceDocUrl",
-    planChangeRefundProofFile: "planChangeRefundProofUrl"
+    planChangeRefundProofFile: "planChangeRefundProofUrl",
+    installationProofFile: "installationProofUrl"
 };
 const DOCUMENT_DB_FIELDS = new Set(Object.values(DOCUMENT_UPLOAD_FIELDS));
 // Lets an admin upload or replace a customer's KYC documents after the
