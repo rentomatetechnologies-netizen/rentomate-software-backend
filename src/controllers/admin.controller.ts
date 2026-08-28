@@ -287,7 +287,8 @@ export async function createCustomer(req: Request, res: Response): Promise<any> 
         aadharBackImageUrl: files ? buildFileUrl(files, "aadharBackFile") : null,
         panFrontImageUrl: files ? buildFileUrl(files, "panFrontFile") : null,
         panBackImageUrl: files ? buildFileUrl(files, "panBackFile") : null,
-        residenceDocUrl: files ? buildFileUrl(files, "residenceFile") : null
+        residenceDocUrl: files ? buildFileUrl(files, "residenceFile") : null,
+        installationProofUrl: files ? buildFileUrl(files, "installationProofFile") : null
       }
     });
 
@@ -322,6 +323,7 @@ const DOCUMENT_UPLOAD_FIELDS: Record<string, string> = {
   panFrontFile: "panFrontImageUrl",
   panBackFile: "panBackImageUrl",
   residenceFile: "residenceDocUrl",
+  installationProofFile: "installationProofUrl",
   planChangeRefundProofFile: "planChangeRefundProofUrl"
 };
 const DOCUMENT_DB_FIELDS = new Set(Object.values(DOCUMENT_UPLOAD_FIELDS));
