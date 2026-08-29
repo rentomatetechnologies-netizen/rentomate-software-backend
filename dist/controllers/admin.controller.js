@@ -521,10 +521,6 @@ async function deleteCustomer(req, res) {
 }
 async function createPaymentLink(req, res) {
     try {
-        const amount = Number(req.body.amount);
-        if (!amount || amount <= 0) {
-            return res.status(400).json({ success: false, message: "A valid amount is required" });
-        }
         // Set only when this link is generated from "Change Plan" as a deposit
         // top-up — once it's paid, the plan change applies automatically
         // instead of needing a separate manual confirmation.
@@ -543,6 +539,18 @@ async function createPaymentLink(req, res) {
         const customer = await prisma_1.prisma.customer.findUnique({ where: { id: req.params.id } });
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
+        }
+        // For a plan-change top-up, the amount is never taken from the
+        // dashboard's own state — this link gets sent straight to a real
+        // customer to pay, so it's derived here from the two plans' deposits via
+        // planPricing.ts, the same way every other pricing-derived charge is.
+        // Any other "Collect From Customer" link is a manual, admin-typed amount
+        // (not plan-priced), so that one is still taken from the request.
+        const amount = hasPlanChangeTarget
+            ? Math.abs((0, planPricing_1.securityDepositAmount)(planChangeTargetDuration) - (0, planPricing_1.securityDepositAmount)(customer.planDuration))
+            : Number(req.body.amount);
+        if (!amount || amount <= 0) {
+            return res.status(400).json({ success: false, message: "A valid amount is required" });
         }
         const contact = customer.mobileNumber.startsWith("+")
             ? customer.mobileNumber
