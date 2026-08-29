@@ -7,6 +7,7 @@ const prisma_1 = require("../config/prisma");
 const razorpay_1 = require("../config/razorpay");
 const invoice_service_1 = require("./invoice.service");
 const billing_1 = require("../utils/billing");
+const planPricing_1 = require("../utils/planPricing");
 // Used by the one-time monthly rent payment (verifyRentalPayment) and the
 // autopay recurring charges (subscription.charged webhook) — marks the
 // subscription active, extends the rental period by one month, and records one
@@ -108,7 +109,7 @@ async function activateRentalCycle(customerId, input) {
 // against is creating a SECOND mandate on top of one that's already ACTIVE;
 // a stale PENDING (an earlier attempt that was abandoned before
 // authorization) is left retryable on purpose — this just overwrites it.
-async function createAutopaySubscription(customerId, rentalPlanDuration, rentalAmount) {
+async function createAutopaySubscription(customerId, rentalPlanDuration) {
     const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
     if (!customer) {
         throw new Error("Customer not found");
@@ -116,6 +117,7 @@ async function createAutopaySubscription(customerId, rentalPlanDuration, rentalA
     if (customer.autopayStatus === "ACTIVE") {
         throw new Error("Autopay is already active for this customer");
     }
+    const rentalAmount = (0, planPricing_1.rentalAmountForPlan)(rentalPlanDuration);
     const plan = await razorpay_1.razorpay.plans.create({
         period: "monthly",
         interval: 1,

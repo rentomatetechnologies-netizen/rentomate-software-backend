@@ -2,9 +2,17 @@ import { prisma } from "../config/prisma";
 import { razorpay } from "../config/razorpay";
 import { createInvoice } from "./invoice.service";
 import { calculateNextBillingDate, addBillingMonths } from "../utils/billing";
+import { rentalAmountForPlan } from "../utils/planPricing";
 
 interface ActivateRentalCycleInput {
   rentalPlanDuration: number;
+  // The amount actually charged for THIS specific payment — not
+  // recomputed here from current pricing, because a recurring autopay
+  // charge (see the subscription.charged webhook) can be for an amount
+  // fixed at mandate-authorization time, predating a later price change.
+  // Callers that ARE authorizing a fresh charge right now (a one-off
+  // manual rent payment, or the first autopay charge) should pass
+  // rentalAmountForPlan(rentalPlanDuration) themselves.
   rentalAmount: number;
   transactionId: string;
   orderId?: string;
@@ -120,7 +128,7 @@ export async function activateRentalCycle(customerId: string, input: ActivateRen
 // against is creating a SECOND mandate on top of one that's already ACTIVE;
 // a stale PENDING (an earlier attempt that was abandoned before
 // authorization) is left retryable on purpose — this just overwrites it.
-export async function createAutopaySubscription(customerId: string, rentalPlanDuration: number, rentalAmount: number) {
+export async function createAutopaySubscription(customerId: string, rentalPlanDuration: number) {
   const customer = await prisma.customer.findUnique({ where: { id: customerId } });
   if (!customer) {
     throw new Error("Customer not found");
@@ -128,6 +136,8 @@ export async function createAutopaySubscription(customerId: string, rentalPlanDu
   if (customer.autopayStatus === "ACTIVE") {
     throw new Error("Autopay is already active for this customer");
   }
+
+  const rentalAmount = rentalAmountForPlan(rentalPlanDuration);
 
   const plan = await razorpay.plans.create({
     period: "monthly",

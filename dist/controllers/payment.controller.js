@@ -10,11 +10,29 @@ const razorpay_1 = require("../config/razorpay");
 const payment_service_1 = require("../services/payment.service");
 const autopay_service_1 = require("../services/autopay.service");
 const registration_service_1 = require("../services/registration.service");
+const planPricing_1 = require("../utils/planPricing");
+// The amount is never taken from the client — it's a financial document
+// (deposit or rent), so it's derived here from the plan duration via
+// planPricing.ts, the one place those prices are defined. Two callers today:
+// the registration flow (draftId — deposit, priced off the draft's chosen
+// plan) and the rent-payment flow (rentalPlanDuration — monthly rent).
 async function createOrder(req, res) {
     try {
-        const { amount, notes } = req.body;
-        if (!amount) {
-            return res.status(400).json({ success: false, message: "Amount is required" });
+        const { notes, rentalPlanDuration } = req.body;
+        const draftId = req.body.draftId ?? notes?.draftId;
+        let amount;
+        if (draftId) {
+            const draft = await prisma_1.prisma.customerDraft.findUnique({ where: { id: draftId } });
+            if (!draft || !draft.planDuration) {
+                return res.status(400).json({ success: false, message: "Registration draft not found or incomplete" });
+            }
+            amount = (0, planPricing_1.securityDepositAmount)(draft.planDuration);
+        }
+        else if (rentalPlanDuration) {
+            amount = (0, planPricing_1.rentalAmountForPlan)(Number(rentalPlanDuration));
+        }
+        else {
+            return res.status(400).json({ success: false, message: "draftId or rentalPlanDuration is required" });
         }
         const options = {
             amount: amount * 100, // amount in smallest currency unit (paise)
@@ -81,7 +99,7 @@ async function verifyPayment(req, res) {
 }
 async function verifyRentalPayment(req, res) {
     try {
-        const { customerId, rentalPlanDuration, rentalAmount, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+        const { customerId, rentalPlanDuration, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
         const isValid = (0, payment_service_1.verifyRazorpaySignature)(razorpay_order_id, razorpay_payment_id, razorpay_signature);
         if (!isValid) {
             return res.status(400).json({ success: false, message: "Invalid signature sent!" });
@@ -102,7 +120,7 @@ async function verifyRentalPayment(req, res) {
         if (customerId) {
             const { invoice } = await (0, autopay_service_1.activateRentalCycle)(customerId, {
                 rentalPlanDuration,
-                rentalAmount,
+                rentalAmount: (0, planPricing_1.rentalAmountForPlan)(rentalPlanDuration),
                 transactionId: razorpay_payment_id,
                 orderId: razorpay_order_id,
                 paymentMethod: "Razorpay"
@@ -121,15 +139,15 @@ async function verifyRentalPayment(req, res) {
 // authorizes the mandate via GPay/PhonePe/Paytm/any UPI app, card, or NACH).
 async function setupAutopay(req, res) {
     try {
-        const { customerId, rentalPlanDuration, rentalAmount } = req.body;
-        if (!customerId || !rentalPlanDuration || !rentalAmount) {
-            return res.status(400).json({ success: false, message: "customerId, rentalPlanDuration and rentalAmount are required" });
+        const { customerId, rentalPlanDuration } = req.body;
+        if (!customerId || !rentalPlanDuration) {
+            return res.status(400).json({ success: false, message: "customerId and rentalPlanDuration are required" });
         }
         const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
         }
-        const subscription = await (0, autopay_service_1.createAutopaySubscription)(customerId, rentalPlanDuration, rentalAmount);
+        const subscription = await (0, autopay_service_1.createAutopaySubscription)(customerId, rentalPlanDuration);
         res.json({ success: true, subscriptionId: subscription.id });
     }
     catch (error) {
@@ -142,7 +160,7 @@ async function setupAutopay(req, res) {
 // after this one arrives automatically via the subscription.charged webhook.
 async function verifyAutopaySetup(req, res) {
     try {
-        const { customerId, rentalPlanDuration, rentalAmount, razorpay_payment_id, razorpay_subscription_id, razorpay_signature } = req.body;
+        const { customerId, rentalPlanDuration, razorpay_payment_id, razorpay_subscription_id, razorpay_signature } = req.body;
         const isValid = (0, payment_service_1.verifyRazorpaySubscriptionSignature)(razorpay_subscription_id, razorpay_payment_id, razorpay_signature);
         if (!isValid) {
             return res.status(400).json({ success: false, message: "Invalid signature sent!" });
@@ -156,7 +174,7 @@ async function verifyAutopaySetup(req, res) {
         });
         const { invoice } = await (0, autopay_service_1.activateRentalCycle)(customerId, {
             rentalPlanDuration,
-            rentalAmount,
+            rentalAmount: (0, planPricing_1.rentalAmountForPlan)(rentalPlanDuration),
             transactionId: razorpay_payment_id,
             paymentMethod: "Razorpay"
         });
