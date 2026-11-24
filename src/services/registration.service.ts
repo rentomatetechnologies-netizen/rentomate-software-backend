@@ -5,6 +5,7 @@ import { createInvoice, securityDepositAmount } from "./invoice.service";
 type FinalizeRegistrationResult =
   | { status: "already_finalized"; customer: Awaited<ReturnType<typeof prisma.customer.findFirst>>; invoiceId: string | null }
   | { status: "draft_not_found" }
+  | { status: "order_mismatch" }
   | { status: "incomplete" }
   | { status: "mobile_conflict" }
   | { status: "email_conflict" }
@@ -37,6 +38,17 @@ export async function finalizeRegistration(
   }
   if (!draft.fullName || !draft.mobileNumber || !draft.email || !draft.addressLine1 || !draft.city || !draft.state || !draft.pincode || !draft.planDuration || !draft.houseType) {
     return { status: "incomplete" };
+  }
+
+  // The paid order must have been created for THIS draft, and for the
+  // deposit of the plan the draft has now. Without this, one payment could
+  // be used to register a different draft, or a draft's plan could be
+  // switched to a pricier one after paying the cheaper deposit.
+  const order = await razorpay.orders.fetch(razorpayOrderId);
+  const orderDraftId = (order.notes as Record<string, string> | undefined)?.draftId;
+  if (orderDraftId !== draftId || Number(order.amount) !== securityDepositAmount(draft.planDuration) * 100) {
+    console.error(`[registration] order ${razorpayOrderId} does not match draft ${draftId}`);
+    return { status: "order_mismatch" };
   }
 
   const existingByMobile = await prisma.customer.findUnique({ where: { mobileNumber: draft.mobileNumber } });

@@ -1,6 +1,12 @@
 import { Request, Response } from "express";
 import { twilioClient } from "../config/twilio";
 import { env } from "../config/env";
+import { signCustomerToken } from "../middlewares/requireCustomer";
+
+// Only Indian mobile numbers are ever used by the app. Rejecting anything else
+// stops the OTP endpoint from being abused to send paid SMS to arbitrary
+// (e.g. premium-rate international) numbers.
+const INDIAN_MOBILE = /^\+91[6-9]\d{9}$/;
 
 export async function sendOtp(
   req: Request,
@@ -8,27 +14,20 @@ export async function sendOtp(
 ): Promise<any> {
   const { mobileNumber } = req.body;
 
-  if (!mobileNumber) {
+  if (typeof mobileNumber !== "string" || !INDIAN_MOBILE.test(mobileNumber)) {
     return res.status(400).json({
       success: false,
-      message: "mobileNumber is required",
+      message: "Please enter a valid 10-digit Indian mobile number.",
     });
   }
 
   try {
-    console.log("📱 Sending OTP");
-    console.log("To:", mobileNumber);
-    console.log("Verify Service:", env.twilio.verifyServiceSid);
-    console.log("Account SID:", env.twilio.accountSid);
-
     const verification = await twilioClient.verify.v2
       .services(env.twilio.verifyServiceSid)
       .verifications.create({
         to: mobileNumber,
         channel: "sms",
       });
-
-    console.log("✅ Twilio OTP response:", verification.status);
 
     return res.json({
       success: true,
@@ -41,12 +40,10 @@ export async function sendOtp(
     console.error("Status:", error?.status);
     console.error("More info:", error?.moreInfo);
 
+    // Provider error details stay in the server log, not the response.
     return res.status(500).json({
       success: false,
-      message: "Failed to send OTP",
-      error: error?.message,
-      code: error?.code,
-      twilioStatus: error?.status,
+      message: "Failed to send OTP. Please try again.",
     });
   }
 }
@@ -57,10 +54,10 @@ export async function verifyOtp(
 ): Promise<any> {
   const { mobileNumber, code } = req.body;
 
-  if (!mobileNumber || !code) {
+  if (typeof mobileNumber !== "string" || !INDIAN_MOBILE.test(mobileNumber) || typeof code !== "string" || !/^\d{4,8}$/.test(code)) {
     return res.status(400).json({
       success: false,
-      message: "mobileNumber and code are required",
+      message: "A valid mobile number and numeric OTP are required",
     });
   }
 
@@ -72,15 +69,12 @@ export async function verifyOtp(
         code,
       });
 
-    console.log(
-      "OTP verification status:",
-      verificationCheck.status
-    );
-
     if (verificationCheck.status === "approved") {
+      // Proof of OTP for every later customer call (see requireCustomer).
       return res.json({
         success: true,
         verified: true,
+        token: signCustomerToken(mobileNumber),
       });
     }
 
@@ -97,9 +91,7 @@ export async function verifyOtp(
 
     return res.status(500).json({
       success: false,
-      message: "OTP verification failed",
-      error: error?.message,
-      code: error?.code,
+      message: "OTP verification failed. Please try again.",
     });
   }
 }

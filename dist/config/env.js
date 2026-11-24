@@ -5,7 +5,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.env = void 0;
 const dotenv_1 = __importDefault(require("dotenv"));
-dotenv_1.default.config();
+const node_fs_1 = require("node:fs");
+// This project currently stores its variables in `env`. Prefer a conventional
+// `.env` when present, otherwise load that existing file.
+dotenv_1.default.config({ path: (0, node_fs_1.existsSync)(".env") ? ".env" : "env", quiet: true });
 function required(name) {
     const value = process.env[name];
     if (!value) {
@@ -30,7 +33,10 @@ exports.env = {
     databaseUrl: required("DATABASE_URL"),
     uploadDir: required("UPLOAD_DIR"),
     baseUrl: required("BASE_URL"),
-    corsOrigin: process.env.CORS_ORIGIN || "*",
+    corsOrigins: (process.env.CORS_ORIGIN || "*")
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean),
     twilio: {
         accountSid: required("TWILIO_ACCOUNT_SID"),
         authToken: required("TWILIO_AUTH_TOKEN"),

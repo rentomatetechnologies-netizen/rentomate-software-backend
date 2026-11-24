@@ -11,6 +11,14 @@ import { createInvoice } from "../services/invoice.service";
 import { refundSecurityDeposit, refundPlanChangeDeposit } from "../services/refund.service";
 import { securityDepositAmount } from "../utils/planPricing";
 import { buildFileUrl } from "../utils/fileUrl";
+import { ADMIN_TOKEN_AUDIENCE } from "../middlewares/requireAdmin";
+import crypto from "crypto";
+
+function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash("sha256").update(a).digest();
+  const hb = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
 
 export function login(req: Request, res: Response): any {
   const { email, password } = req.body;
@@ -19,11 +27,20 @@ export function login(req: Request, res: Response): any {
     return res.status(400).json({ success: false, message: "Email and password are required" });
   }
 
-  if (email !== env.admin.email || password !== env.admin.password) {
+  // Both compared in constant time (hashing first evens out the lengths) and
+  // both always evaluated, so response timing reveals nothing about which
+  // part was wrong or how much of it matched.
+  const emailOk = safeEqual(String(email), env.admin.email);
+  const passwordOk = safeEqual(String(password), env.admin.password);
+  if (!emailOk || !passwordOk) {
     return res.status(401).json({ success: false, message: "Invalid credentials" });
   }
 
-  const token = jwt.sign({ email, role: "admin" }, env.admin.jwtSecret, { expiresIn: "12h" });
+  const token = jwt.sign({ email, role: "admin" }, env.admin.jwtSecret, {
+    algorithm: "HS256",
+    audience: ADMIN_TOKEN_AUDIENCE,
+    expiresIn: "12h"
+  });
   res.json({ success: true, token });
 }
 

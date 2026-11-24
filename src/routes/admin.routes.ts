@@ -5,10 +5,17 @@ import { login, getStats, listCustomers, createCustomer, getCustomer, getCustome
 import { downloadInvoicePdf, listCustomerInvoices } from "../controllers/invoice.controller";
 import { listReturnEvents, createReturnEvent } from "../controllers/returnProcess.controller";
 import { listLocationChangeRequests, reviewLocationChangeRequest } from "../controllers/locationChange.controller";
+import { serveUploadedFile } from "../controllers/file.controller";
+import { rateLimit, byIp } from "../middlewares/rateLimit";
 
 const router = Router();
 
-router.post("/admin/login", login);
+router.post(
+  "/admin/login",
+  rateLimit({ windowMs: 15 * 60 * 1000, max: 10, key: byIp("admin-login"), message: "Too many login attempts. Please try again in 15 minutes." }),
+  login
+);
+router.get("/admin/files/:filename", requireAdmin, serveUploadedFile);
 router.get("/admin/stats", requireAdmin, getStats);
 router.get("/admin/customers", requireAdmin, listCustomers);
 router.post(

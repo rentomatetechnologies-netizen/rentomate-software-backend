@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { prisma } from "../config/prisma";
 import { buildFileUrl } from "../utils/fileUrl";
+import { findOwnedCustomer } from "./customer.controller";
 
 export async function submitLocationChange(req: Request, res: Response): Promise<any> {
   try {
@@ -24,9 +25,7 @@ export async function submitLocationChange(req: Request, res: Response): Promise
       return res.status(400).json({ success: false, message: "All fields are required" });
     }
 
-    const customer = await prisma.customer.findUnique({
-      where: { id: customerId }
-    });
+    const customer = await findOwnedCustomer(res, customerId);
 
     if (!customer) {
       return res.status(404).json({ success: false, message: "Customer not found" });
