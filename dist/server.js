@@ -8,8 +8,8 @@ dotenv_1.default.config();
 const node_cron_1 = __importDefault(require("node-cron"));
 const app_1 = __importDefault(require("./app"));
 const billing_service_1 = require("./services/billing.service");
-const PORT = process.env.PORT || 5000;
-app_1.default.listen(PORT, () => {
+const PORT = Number(process.env.PORT || 5000);
+app_1.default.listen(PORT, "127.0.0.1", () => {
     console.log(`🚀 Server running on http://localhost:${PORT}`);
 });
 // Runs daily at 00:15 — flips ACTIVE subscriptions whose current billing
