@@ -7,6 +7,7 @@ const admin_controller_1 = require("../controllers/admin.controller");
 const invoice_controller_1 = require("../controllers/invoice.controller");
 const returnProcess_controller_1 = require("../controllers/returnProcess.controller");
 const locationChange_controller_1 = require("../controllers/locationChange.controller");
+const alert_controller_1 = require("../controllers/alert.controller");
 const router = (0, express_1.Router)();
 router.post("/admin/login", admin_controller_1.login);
 router.get("/admin/stats", requireAdmin_1.requireAdmin, admin_controller_1.getStats);
@@ -58,5 +59,7 @@ router.get("/admin/customers/:id/return-events", requireAdmin_1.requireAdmin, re
 router.post("/admin/customers/:id/return-events", requireAdmin_1.requireAdmin, upload_middleware_1.upload.fields([{ name: "defectImages", maxCount: 3 }]), returnProcess_controller_1.createReturnEvent);
 router.get("/admin/location-change-requests", requireAdmin_1.requireAdmin, locationChange_controller_1.listLocationChangeRequests);
 router.post("/admin/location-change-requests/:id/review", requireAdmin_1.requireAdmin, locationChange_controller_1.reviewLocationChangeRequest);
+router.get("/admin/alerts", requireAdmin_1.requireAdmin, alert_controller_1.listAlerts);
+router.post("/admin/alerts/:id/resolve", requireAdmin_1.requireAdmin, alert_controller_1.resolveAlert);
 exports.default = router;
 //# sourceMappingURL=admin.routes.js.map

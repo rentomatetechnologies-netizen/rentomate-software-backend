@@ -1,8 +1,6 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { generateBillNumber, InvoiceType } from "../utils/billNumber";
-import { securityDepositAmount } from "../utils/planPricing";
-
-export { securityDepositAmount };
 
 interface CreateInvoiceInput {
   type: InvoiceType;
@@ -23,8 +21,9 @@ interface CreateInvoiceInput {
   proofUrl?: string | null;
 }
 
-export async function createInvoice(input: CreateInvoiceInput) {
-  return prisma.$transaction(async (tx) => {
+// Pass `outerTx` to create the invoice as part of a larger transaction.
+export async function createInvoice(input: CreateInvoiceInput, outerTx?: Prisma.TransactionClient) {
+  const create = async (tx: Prisma.TransactionClient) => {
     const billNumber = await generateBillNumber(tx, input.type);
     return tx.invoice.create({
       data: {
@@ -42,5 +41,6 @@ export async function createInvoice(input: CreateInvoiceInput) {
         proofUrl: input.proofUrl ?? null
       }
     });
-  });
+  };
+  return outerTx ? create(outerTx) : prisma.$transaction(create);
 }

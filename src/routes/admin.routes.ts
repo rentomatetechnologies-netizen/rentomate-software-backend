@@ -5,6 +5,7 @@ import { login, getStats, listCustomers, createCustomer, getCustomer, getCustome
 import { downloadInvoicePdf, listCustomerInvoices } from "../controllers/invoice.controller";
 import { listReturnEvents, createReturnEvent } from "../controllers/returnProcess.controller";
 import { listLocationChangeRequests, reviewLocationChangeRequest } from "../controllers/locationChange.controller";
+import { listAlerts, resolveAlert } from "../controllers/alert.controller";
 
 const router = Router();
 
@@ -78,5 +79,7 @@ router.post(
 );
 router.get("/admin/location-change-requests", requireAdmin, listLocationChangeRequests);
 router.post("/admin/location-change-requests/:id/review", requireAdmin, reviewLocationChangeRequest);
+router.get("/admin/alerts", requireAdmin, listAlerts);
+router.post("/admin/alerts/:id/resolve", requireAdmin, resolveAlert);
 
 export default router;

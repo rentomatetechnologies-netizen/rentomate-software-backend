@@ -13,7 +13,7 @@ const registration_service_1 = require("../services/registration.service");
 const planPricing_1 = require("../utils/planPricing");
 // The amount is never taken from the client — it's a financial document
 // (deposit or rent), so it's derived here from the plan duration via
-// planPricing.ts, the one place those prices are defined. Two callers today:
+// planPricing.ts, the one place those prices are read. Two callers today:
 // the registration flow (draftId — deposit, priced off the draft's chosen
 // plan) and the rent-payment flow (rentalPlanDuration — monthly rent).
 async function createOrder(req, res) {
@@ -21,15 +21,28 @@ async function createOrder(req, res) {
         const { notes, rentalPlanDuration } = req.body;
         const draftId = req.body.draftId ?? notes?.draftId;
         let amount;
+        let orderNotes = notes || {};
         if (draftId) {
             const draft = await prisma_1.prisma.customerDraft.findUnique({ where: { id: draftId } });
             if (!draft || !draft.planDuration) {
                 return res.status(400).json({ success: false, message: "Registration draft not found or incomplete" });
             }
-            amount = (0, planPricing_1.securityDepositAmount)(draft.planDuration);
+            const plan = await (0, planPricing_1.getPlanPricing)(draft.planDuration);
+            amount = plan.securityDeposit;
+            // The rent quoted at this moment, so finalizeRegistration locks in the
+            // same figure even if the price is edited before the payment lands.
+            orderNotes = { ...orderNotes, draftId, monthlyRent: String(plan.monthlyRent) };
         }
         else if (rentalPlanDuration) {
-            amount = (0, planPricing_1.rentalAmountForPlan)(Number(rentalPlanDuration));
+            const customer = req.body.customerId
+                ? await prisma_1.prisma.customer.findUnique({ where: { id: req.body.customerId } })
+                : null;
+            amount = customer
+                ? await (0, planPricing_1.rentFor)(customer, rentalPlanDuration)
+                : (await (0, planPricing_1.getPlanPricing)(rentalPlanDuration)).monthlyRent;
+            // Lets the order.paid webhook record this rent even if the browser
+            // never reports back.
+            orderNotes = customer ? { customerId: customer.id, rentalPlanDuration: String(rentalPlanDuration) } : {};
         }
         else {
             return res.status(400).json({ success: false, message: "draftId or rentalPlanDuration is required" });
@@ -41,7 +54,7 @@ async function createOrder(req, res) {
             // Attached so the order.paid webhook can identify what this order was
             // for (e.g. { draftId }) without depending on the customer's browser
             // to report back — see webhook.controller.ts.
-            notes: notes || {}
+            notes: orderNotes
         };
         const order = await razorpay_1.razorpay.orders.create(options);
         res.json({ success: true, order });
@@ -118,9 +131,11 @@ async function verifyRentalPayment(req, res) {
         }
         let invoiceId;
         if (customerId) {
+            // Record what this order actually charged, not today's price.
+            const order = await razorpay_1.razorpay.orders.fetch(razorpay_order_id);
             const { invoice } = await (0, autopay_service_1.activateRentalCycle)(customerId, {
                 rentalPlanDuration,
-                rentalAmount: (0, planPricing_1.rentalAmountForPlan)(rentalPlanDuration),
+                rentalAmount: Number(order.amount) / 100,
                 transactionId: razorpay_payment_id,
                 orderId: razorpay_order_id,
                 paymentMethod: "Razorpay"
@@ -168,13 +183,13 @@ async function verifyAutopaySetup(req, res) {
         if (!customerId) {
             return res.status(400).json({ success: false, message: "customerId is required" });
         }
-        await prisma_1.prisma.customer.update({
+        const customer = await prisma_1.prisma.customer.update({
             where: { id: customerId },
             data: { autopayStatus: "ACTIVE" }
         });
         const { invoice } = await (0, autopay_service_1.activateRentalCycle)(customerId, {
             rentalPlanDuration,
-            rentalAmount: (0, planPricing_1.rentalAmountForPlan)(rentalPlanDuration),
+            rentalAmount: await (0, planPricing_1.rentFor)(customer, rentalPlanDuration),
             transactionId: razorpay_payment_id,
             paymentMethod: "Razorpay"
         });

@@ -1,6 +1,7 @@
 import { prisma } from "../config/prisma";
 import { razorpay } from "../config/razorpay";
-import { createInvoice, securityDepositAmount } from "./invoice.service";
+import { createInvoice } from "./invoice.service";
+import { getPlanPricing } from "../utils/planPricing";
 
 type FinalizeRegistrationResult =
   | { status: "already_finalized"; customer: Awaited<ReturnType<typeof prisma.customer.findFirst>>; invoiceId: string | null }
@@ -68,6 +69,19 @@ export async function finalizeRegistration(
     // Not fatal — the admin can still type the UPI ID in manually later.
   }
 
+  // Lock in what this order charged and the rent quoted with it. The current
+  // price is only a fallback, for orders created before the note existed or if
+  // Razorpay can't be reached.
+  const order = await razorpay.orders.fetch(razorpayOrderId).catch(() => null);
+  const quotedRent = Number((order?.notes as any)?.monthlyRent);
+  let deposit = order ? Number(order.amount) / 100 : 0;
+  let monthlyRent = quotedRent;
+  if (!deposit || !monthlyRent) {
+    const plan = await getPlanPricing(draft.planDuration);
+    deposit = deposit || plan.securityDeposit;
+    monthlyRent = monthlyRent || plan.monthlyRent;
+  }
+
   const customer = await prisma.customer.create({
     data: {
       fullName: draft.fullName,
@@ -79,6 +93,8 @@ export async function finalizeRegistration(
       state: draft.state,
       pincode: draft.pincode,
       planDuration: draft.planDuration,
+      securityDepositAmount: deposit,
+      rentalAmount: monthlyRent,
       houseType: draft.houseType,
       aadharFrontImageUrl: draft.aadharFrontImageUrl,
       aadharBackImageUrl: draft.aadharBackImageUrl,
@@ -101,7 +117,7 @@ export async function finalizeRegistration(
     type: "SECURITY_DEPOSIT",
     customerId: customer.id,
     productType: "Refundable Security Deposit",
-    amount: securityDepositAmount(customer.planDuration),
+    amount: deposit,
     paymentMethod: "Razorpay",
     transactionId: razorpayPaymentId,
     status: "FUNDED"

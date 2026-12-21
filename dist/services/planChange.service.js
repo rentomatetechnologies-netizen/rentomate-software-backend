@@ -22,9 +22,11 @@ async function applyPlanChange(input) {
     if (customer.planDuration === newPlanDuration) {
         return { status: "already_on_plan", customer };
     }
-    const oldDeposit = (0, planPricing_1.securityDepositAmount)(customer.planDuration);
-    const newDeposit = (0, planPricing_1.securityDepositAmount)(newPlanDuration);
+    const newPlan = await (0, planPricing_1.getPlanPricing)(newPlanDuration);
+    const oldDeposit = await (0, planPricing_1.depositHeldFor)(customer);
+    const newDeposit = newPlan.securityDeposit;
     const difference = newDeposit - oldDeposit;
+    const isTopUp = input.isTopUp ?? difference > 0;
     const reason = `Plan changed from ${customer.planDuration} to ${newPlanDuration} months`;
     const recordedAmount = Number.isFinite(input.amountHandled) && input.amountHandled >= 0
         ? input.amountHandled
@@ -41,7 +43,8 @@ async function applyPlanChange(input) {
         data: {
             planDuration: newPlanDuration,
             rentalPlanDuration: newPlanDuration,
-            rentalAmount: (0, planPricing_1.rentalAmountForPlan)(newPlanDuration),
+            rentalAmount: newPlan.monthlyRent,
+            securityDepositAmount: isTopUp ? oldDeposit + Math.round(recordedAmount) : newDeposit,
             planEndDate,
             // One-time proof for this specific downgrade — clear both so the next
             // downgrade can't be confirmed off a stale upload or refund id.
@@ -51,7 +54,9 @@ async function applyPlanChange(input) {
             planChangeRefundAmount: null
         }
     });
-    const invoice = await (0, invoice_service_1.createInvoice)(difference > 0
+    // Both plans can carry the same deposit, in which case no money moves and
+    // there is nothing to put on a receipt.
+    const invoice = recordedAmount === 0 && difference === 0 ? null : await (0, invoice_service_1.createInvoice)(isTopUp
         ? {
             type: "SECURITY_DEPOSIT",
             customerId: customer.id,

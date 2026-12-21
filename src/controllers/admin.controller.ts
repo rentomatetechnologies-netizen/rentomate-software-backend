@@ -9,7 +9,7 @@ import { markPaymentLinkPaid, syncCustomerPaymentLinks } from "../services/payme
 import { applyPlanChange } from "../services/planChange.service";
 import { createInvoice } from "../services/invoice.service";
 import { refundSecurityDeposit, refundPlanChangeDeposit } from "../services/refund.service";
-import { securityDepositAmount } from "../utils/planPricing";
+import { depositHeldFor, getPlanPricing, isPlanDuration } from "../utils/planPricing";
 import { buildFileUrl } from "../utils/fileUrl";
 
 export function login(req: Request, res: Response): any {
@@ -269,6 +269,10 @@ export async function createCustomer(req: Request, res: Response): Promise<any> 
 
     const files = req.files as { [fieldname: string]: Express.Multer.File[] } | undefined;
     const parsedPlanDuration = parseInt(planDuration);
+    if (!isPlanDuration(parsedPlanDuration)) {
+      return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
+    }
+    const plan = await getPlanPricing(parsedPlanDuration);
 
     const customer = await prisma.customer.create({
       data: {
@@ -281,6 +285,8 @@ export async function createCustomer(req: Request, res: Response): Promise<any> 
         state,
         pincode,
         planDuration: parsedPlanDuration,
+        securityDepositAmount: plan.securityDeposit,
+        rentalAmount: plan.monthlyRent,
         houseType,
         paymentStatus: "COMPLETED",
         aadharFrontImageUrl: files ? buildFileUrl(files, "aadharFrontFile") : null,
@@ -300,7 +306,7 @@ export async function createCustomer(req: Request, res: Response): Promise<any> 
       type: "SECURITY_DEPOSIT",
       customerId: customer.id,
       productType: "Refundable Security Deposit",
-      amount: securityDepositAmount(parsedPlanDuration),
+      amount: plan.securityDeposit,
       paymentMethod: depositPaymentMethod || "Cash",
       transactionId: depositTransactionId || null,
       status: "FUNDED"
@@ -555,7 +561,7 @@ export async function createPaymentLink(req: Request, res: Response): Promise<an
     // Any other "Collect From Customer" link is a manual, admin-typed amount
     // (not plan-priced), so that one is still taken from the request.
     const amount = hasPlanChangeTarget
-      ? Math.abs(securityDepositAmount(planChangeTargetDuration) - securityDepositAmount(customer.planDuration))
+      ? (await getPlanPricing(planChangeTargetDuration)).securityDeposit - (await depositHeldFor(customer))
       : Number(req.body.amount);
     if (!amount || amount <= 0) {
       return res.status(400).json({ success: false, message: "A valid amount is required" });
@@ -767,7 +773,7 @@ export async function changePlan(req: Request, res: Response): Promise<any> {
       return res.status(404).json({ success: false, message: "Customer not found" });
     }
 
-    const difference = securityDepositAmount(newPlanDuration) - securityDepositAmount(customer.planDuration);
+    const difference = (await getPlanPricing(newPlanDuration)).securityDeposit - (await depositHeldFor(customer));
     if (difference < 0) {
       if (!customer.planChangeRefundProofUrl && customer.planChangeRefundStatus !== "REFUND_SUCCESS" && !customer.planChangeRazorpayRefundId) {
         return res.status(400).json({
@@ -920,7 +926,7 @@ export async function requestRefundOtp(req: Request, res: Response): Promise<any
     if (newPlanDuration !== 12 && newPlanDuration !== 24) {
       return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
     }
-    const difference = securityDepositAmount(newPlanDuration) - securityDepositAmount(customer.planDuration);
+    const difference = (await getPlanPricing(newPlanDuration)).securityDeposit - (await depositHeldFor(customer));
     if (difference >= 0) {
       return res.status(400).json({ success: false, message: "This operation is only for plan downgrades (refunds)." });
     }

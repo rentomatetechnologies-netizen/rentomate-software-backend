@@ -268,6 +268,10 @@ async function createCustomer(req, res) {
         }
         const files = req.files;
         const parsedPlanDuration = parseInt(planDuration);
+        if (!(0, planPricing_1.isPlanDuration)(parsedPlanDuration)) {
+            return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
+        }
+        const plan = await (0, planPricing_1.getPlanPricing)(parsedPlanDuration);
         const customer = await prisma_1.prisma.customer.create({
             data: {
                 fullName,
@@ -279,6 +283,8 @@ async function createCustomer(req, res) {
                 state,
                 pincode,
                 planDuration: parsedPlanDuration,
+                securityDepositAmount: plan.securityDeposit,
+                rentalAmount: plan.monthlyRent,
                 houseType,
                 paymentStatus: "COMPLETED",
                 aadharFrontImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "aadharFrontFile") : null,
@@ -297,7 +303,7 @@ async function createCustomer(req, res) {
             type: "SECURITY_DEPOSIT",
             customerId: customer.id,
             productType: "Refundable Security Deposit",
-            amount: (0, planPricing_1.securityDepositAmount)(parsedPlanDuration),
+            amount: plan.securityDeposit,
             paymentMethod: depositPaymentMethod || "Cash",
             transactionId: depositTransactionId || null,
             status: "FUNDED"
@@ -547,7 +553,7 @@ async function createPaymentLink(req, res) {
         // Any other "Collect From Customer" link is a manual, admin-typed amount
         // (not plan-priced), so that one is still taken from the request.
         const amount = hasPlanChangeTarget
-            ? Math.abs((0, planPricing_1.securityDepositAmount)(planChangeTargetDuration) - (0, planPricing_1.securityDepositAmount)(customer.planDuration))
+            ? (await (0, planPricing_1.getPlanPricing)(planChangeTargetDuration)).securityDeposit - (await (0, planPricing_1.depositHeldFor)(customer))
             : Number(req.body.amount);
         if (!amount || amount <= 0) {
             return res.status(400).json({ success: false, message: "A valid amount is required" });
@@ -739,7 +745,7 @@ async function changePlan(req, res) {
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
         }
-        const difference = (0, planPricing_1.securityDepositAmount)(newPlanDuration) - (0, planPricing_1.securityDepositAmount)(customer.planDuration);
+        const difference = (await (0, planPricing_1.getPlanPricing)(newPlanDuration)).securityDeposit - (await (0, planPricing_1.depositHeldFor)(customer));
         if (difference < 0) {
             if (!customer.planChangeRefundProofUrl && customer.planChangeRefundStatus !== "REFUND_SUCCESS" && !customer.planChangeRazorpayRefundId) {
                 return res.status(400).json({
@@ -881,7 +887,7 @@ async function requestRefundOtp(req, res) {
         if (newPlanDuration !== 12 && newPlanDuration !== 24) {
             return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
         }
-        const difference = (0, planPricing_1.securityDepositAmount)(newPlanDuration) - (0, planPricing_1.securityDepositAmount)(customer.planDuration);
+        const difference = (await (0, planPricing_1.getPlanPricing)(newPlanDuration)).securityDeposit - (await (0, planPricing_1.depositHeldFor)(customer));
         if (difference >= 0) {
             return res.status(400).json({ success: false, message: "This operation is only for plan downgrades (refunds)." });
         }

@@ -8,9 +8,13 @@ exports.razorpayxWebhook = razorpayxWebhook;
 const crypto_1 = __importDefault(require("crypto"));
 const prisma_1 = require("../config/prisma");
 const env_1 = require("../config/env");
-const paymentLink_service_1 = require("../services/paymentLink.service");
-const registration_service_1 = require("../services/registration.service");
-const autopay_service_1 = require("../services/autopay.service");
+const razorpayEvents_service_1 = require("../services/razorpayEvents.service");
+// Razorpay sends a unique id per event in this header, unchanged on retries.
+// The body hash is a stand-in should it ever be missing.
+function webhookEventId(req, rawBody) {
+    const header = req.headers["x-razorpay-event-id"];
+    return typeof header === "string" && header ? header : crypto_1.default.createHash("sha256").update(rawBody).digest("hex");
+}
 // Razorpay calls this with the raw request body (see app.ts, which mounts
 // this route with express.raw() ahead of the global express.json()) so the
 // HMAC signature can be verified against the exact bytes Razorpay signed.
@@ -28,122 +32,36 @@ async function razorpayWebhook(req, res) {
         return res.status(400).json({ success: false, message: "Invalid signature" });
     }
     const payload = JSON.parse(rawBody.toString("utf8"));
-    if (payload.event === "payment_link.paid") {
-        const linkEntity = payload.payload?.payment_link?.entity;
-        const paymentEntity = payload.payload?.payment?.entity;
-        if (linkEntity?.id) {
-            const record = await prisma_1.prisma.paymentLinkRequest.findUnique({
-                where: { razorpayPaymentLinkId: linkEntity.id }
-            });
-            if (record) {
-                await (0, paymentLink_service_1.markPaymentLinkPaid)(record.id, paymentEntity?.id ?? null);
-            }
-        }
+    const eventId = webhookEventId(req, rawBody);
+    const eventType = String(payload.event);
+    const existing = await prisma_1.prisma.razorpayWebhookEvent.findUnique({ where: { eventId } });
+    if (existing && (existing.status === "PROCESSED" || existing.status === "IGNORED")) {
+        return res.json({ success: true, message: "Duplicate event skipped" });
     }
-    // Registration security deposit — server-to-server confirmation that a
-    // draft's order was paid, independent of whether the customer's browser
-    // stays connected long enough to call /verify-payment itself. Requires
-    // draftId to have been attached to the order's notes at creation time
-    // (customerForm.tsx's handlePayment -> /create-order).
-    if (payload.event === "order.paid") {
-        const orderEntity = payload.payload?.order?.entity;
-        const paymentEntity = payload.payload?.payment?.entity;
-        const draftId = orderEntity?.notes?.draftId;
-        if (draftId && orderEntity?.id && paymentEntity?.id) {
-            await (0, registration_service_1.finalizeRegistration)(draftId, orderEntity.id, paymentEntity.id);
-        }
+    // Logged before processing, so an event that crashes a handler is still on
+    // record along with its error.
+    await prisma_1.prisma.razorpayWebhookEvent.upsert({
+        where: { eventId },
+        update: { status: "RECEIVED", attempts: { increment: 1 } },
+        create: { eventId, eventType, payload, status: "RECEIVED" }
+    });
+    try {
+        const handled = await (0, razorpayEvents_service_1.handleRazorpayEvent)(payload);
+        await prisma_1.prisma.razorpayWebhookEvent.update({
+            where: { eventId },
+            data: { status: handled ? "PROCESSED" : "IGNORED", error: null, processedAt: new Date() }
+        });
+        res.json({ success: true });
     }
-    // Rental autopay (UPI Autopay / e-mandate) lifecycle — see autopay.service.ts
-    // for how the subscription is first created and authorized.
-    if (payload.event === "subscription.activated") {
-        const subEntity = payload.payload?.subscription?.entity;
-        if (subEntity?.id) {
-            await prisma_1.prisma.customer.updateMany({
-                where: { razorpaySubscriptionId: subEntity.id },
-                data: { autopayStatus: "ACTIVE" }
-            });
-        }
+    catch (error) {
+        console.error(`[webhook] ${eventType} (${eventId}) failed`, error);
+        await prisma_1.prisma.razorpayWebhookEvent.update({
+            where: { eventId },
+            data: { status: "FAILED", error: String(error?.message ?? error), processedAt: new Date() }
+        });
+        // A non-2xx response is what makes Razorpay deliver the event again.
+        res.status(500).json({ success: false, message: "Event processing failed" });
     }
-    if (payload.event === "subscription.charged") {
-        const subEntity = payload.payload?.subscription?.entity;
-        const paymentEntity = payload.payload?.payment?.entity;
-        if (subEntity?.id && paymentEntity?.id) {
-            const customer = await prisma_1.prisma.customer.findUnique({
-                where: { razorpaySubscriptionId: subEntity.id }
-            });
-            if (customer) {
-                await prisma_1.prisma.customer.update({
-                    where: { id: customer.id },
-                    data: { autopayStatus: "ACTIVE" }
-                });
-                // This is a server-to-server delivery racing the browser's own
-                // /subscription/autopay/verify call for the exact same charge — it
-                // usually arrives first. Both paths now funnel through
-                // activateRentalCycle so whichever wins fully populates the
-                // customer record (rentalPlanDuration, currentRentStartDate,
-                // billingDay, nextRentDueDate) instead of only the fields this
-                // handler used to set directly; activateRentalCycle's own
-                // transactionId check makes running it from both paths a no-op the
-                // second time.
-                //
-                // rentalPlanDuration rides along in the subscription's notes (set
-                // at creation in createAutopaySubscription) since Razorpay's
-                // payload has no other way to say which plan this mandate is for.
-                // Falls back to whatever plan is already on file for subscriptions
-                // created before that note existed.
-                const rentalPlanDuration = Number(subEntity.notes?.rentalPlanDuration) || customer.rentalPlanDuration || customer.planDuration;
-                await (0, autopay_service_1.activateRentalCycle)(customer.id, {
-                    rentalPlanDuration,
-                    rentalAmount: Math.round((paymentEntity.amount ?? 0) / 100),
-                    transactionId: paymentEntity.id,
-                    paymentMethod: "Razorpay"
-                });
-            }
-        }
-    }
-    // Razorpay's event for a recurring charge attempt that failed after
-    // retries — the manual "Generate Payment Link" action in the admin
-    // dashboard remains the fallback for collecting that month's rent.
-    if (payload.event === "subscription.halted") {
-        const subEntity = payload.payload?.subscription?.entity;
-        if (subEntity?.id) {
-            await prisma_1.prisma.customer.updateMany({
-                where: { razorpaySubscriptionId: subEntity.id },
-                data: { autopayStatus: "FAILED" }
-            });
-        }
-    }
-    // The customer (or their bank/UPI app) paused the mandate without
-    // cancelling it outright — Razorpay keeps the subscription alive and will
-    // send "subscription.resumed" if it's turned back on.
-    if (payload.event === "subscription.paused") {
-        const subEntity = payload.payload?.subscription?.entity;
-        if (subEntity?.id) {
-            await prisma_1.prisma.customer.updateMany({
-                where: { razorpaySubscriptionId: subEntity.id },
-                data: { autopayStatus: "PAUSED" }
-            });
-        }
-    }
-    if (payload.event === "subscription.resumed") {
-        const subEntity = payload.payload?.subscription?.entity;
-        if (subEntity?.id) {
-            await prisma_1.prisma.customer.updateMany({
-                where: { razorpaySubscriptionId: subEntity.id },
-                data: { autopayStatus: "ACTIVE" }
-            });
-        }
-    }
-    if (payload.event === "subscription.cancelled" || payload.event === "subscription.completed") {
-        const subEntity = payload.payload?.subscription?.entity;
-        if (subEntity?.id) {
-            await prisma_1.prisma.customer.updateMany({
-                where: { razorpaySubscriptionId: subEntity.id },
-                data: { autopayStatus: "CANCELLED" }
-            });
-        }
-    }
-    res.json({ success: true });
 }
 async function razorpayxWebhook(req, res) {
     if (!env_1.env.razorpay.webhookSecretX) {
@@ -162,7 +80,7 @@ async function razorpayxWebhook(req, res) {
         return res.status(400).json({ success: false, message: "Invalid signature" });
     }
     const payload = JSON.parse(rawBody.toString("utf8"));
-    const eventId = payload.event_id;
+    const eventId = webhookEventId(req, rawBody);
     const eventType = payload.event;
     // Deduplication check
     if (eventId) {

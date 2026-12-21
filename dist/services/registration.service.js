@@ -4,6 +4,7 @@ exports.finalizeRegistration = finalizeRegistration;
 const prisma_1 = require("../config/prisma");
 const razorpay_1 = require("../config/razorpay");
 const invoice_service_1 = require("./invoice.service");
+const planPricing_1 = require("../utils/planPricing");
 // This is where a Draft actually becomes a Customer. Two independent paths
 // can call this for the same payment — the customer's browser (verifyPayment,
 // right after Razorpay's checkout callback) and the order.paid webhook
@@ -54,6 +55,18 @@ async function finalizeRegistration(draftId, razorpayOrderId, razorpayPaymentId)
     catch {
         // Not fatal — the admin can still type the UPI ID in manually later.
     }
+    // Lock in what this order charged and the rent quoted with it. The current
+    // price is only a fallback, for orders created before the note existed or if
+    // Razorpay can't be reached.
+    const order = await razorpay_1.razorpay.orders.fetch(razorpayOrderId).catch(() => null);
+    const quotedRent = Number(order?.notes?.monthlyRent);
+    let deposit = order ? Number(order.amount) / 100 : 0;
+    let monthlyRent = quotedRent;
+    if (!deposit || !monthlyRent) {
+        const plan = await (0, planPricing_1.getPlanPricing)(draft.planDuration);
+        deposit = deposit || plan.securityDeposit;
+        monthlyRent = monthlyRent || plan.monthlyRent;
+    }
     const customer = await prisma_1.prisma.customer.create({
         data: {
             fullName: draft.fullName,
@@ -65,6 +78,8 @@ async function finalizeRegistration(draftId, razorpayOrderId, razorpayPaymentId)
             state: draft.state,
             pincode: draft.pincode,
             planDuration: draft.planDuration,
+            securityDepositAmount: deposit,
+            rentalAmount: monthlyRent,
             houseType: draft.houseType,
             aadharFrontImageUrl: draft.aadharFrontImageUrl,
             aadharBackImageUrl: draft.aadharBackImageUrl,
@@ -85,7 +100,7 @@ async function finalizeRegistration(draftId, razorpayOrderId, razorpayPaymentId)
         type: "SECURITY_DEPOSIT",
         customerId: customer.id,
         productType: "Refundable Security Deposit",
-        amount: (0, invoice_service_1.securityDepositAmount)(customer.planDuration),
+        amount: deposit,
         paymentMethod: "Razorpay",
         transactionId: razorpayPaymentId,
         status: "FUNDED"

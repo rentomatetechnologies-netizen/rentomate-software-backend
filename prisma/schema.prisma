@@ -6,6 +6,17 @@ datasource db {
   provider = "postgresql"
 }
 
+// Admin-editable plan prices, one row per plan length. Used for new signups
+// and plan changes; existing customers keep the amounts on their own record.
+model PlanPricing {
+  planDuration    Int      @id // 12 or 24
+  name            String
+  monthlyRent     Int // INR
+  securityDeposit Int // INR
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @default(now()) @updatedAt
+}
+
 model Customer {
   id           String @id @default(cuid())
   fullName     String
@@ -37,11 +48,12 @@ model Customer {
   razorpayPaymentId String?
 
   // Rental Subscription info
-  rentalPlanDuration Int? // 12 or 24
-  rentalAmount       Int? // 699 or 449
-  subscriptionStatus String    @default("INACTIVE") // INACTIVE, ACTIVE, CANCELLED, PENDING_DUE
-  lastPaymentDate    DateTime?
-  billingDay         Int? // day-of-month billing anchor (from currentRentStartDate), used to compute every renewal so drift doesn't accumulate month over month
+  rentalPlanDuration    Int? // 12 or 24
+  rentalAmount          Int? // agreed monthly rent, locked at signup (see planPricing.ts)
+  securityDepositAmount Int? // deposit currently held for this customer
+  subscriptionStatus    String    @default("INACTIVE") // INACTIVE, ACTIVE, CANCELLED, PENDING_DUE
+  lastPaymentDate       DateTime?
+  billingDay            Int? // day-of-month billing anchor (from currentRentStartDate), used to compute every renewal so drift doesn't accumulate month over month
 
   // The whole committed 12/24-month term — fixed once at the customer's
   // first-ever rent payment (activateRentalCycle), and only ever recomputed
@@ -70,7 +82,7 @@ model Customer {
   // NOT_SET: never had autopay. CANCELLED: had it, explicitly turned off
   // (e.g. via a return) — independent of subscriptionStatus, which may go
   // back to ACTIVE later while autopay stays CANCELLED until re-activated.
-  autopayStatus          String?  @default("NOT_SET") // NOT_SET, PENDING, ACTIVE, PAUSED, FAILED, CANCELLED
+  autopayStatus          String? @default("NOT_SET") // NOT_SET, PENDING, ACTIVE, PAUSED, FAILED, CANCELLED
 
   // Proof that a plan-downgrade deposit refund was actually sent to the
   // customer — either one satisfies "Confirm & Apply Plan Change" for a
@@ -298,13 +310,43 @@ model MoneyTransaction {
   @@index([razorpayPayoutId])
 }
 
+// Log of every Razorpay webhook event, also used to skip duplicates.
 model RazorpayWebhookEvent {
   id          String   @id @default(cuid())
   eventId     String   @unique
   eventType   String
   payoutId    String?
+  status      String   @default("PROCESSED") // RECEIVED, PROCESSED, IGNORED (no handler), FAILED (Razorpay will retry)
+  attempts    Int      @default(1)
+  error       String?
+  payload     Json?
   receivedAt  DateTime @default(now())
   processedAt DateTime @default(now())
+
+  @@index([status, receivedAt])
+}
+
+// Payment problems and refund outcomes shown on the admin's Payment Alerts
+// page. No relation to Customer: an alert may be about someone who never
+// finished registering, and should outlive a deleted customer.
+model PaymentAlert {
+  id           String    @id @default(cuid())
+  type         String // see AlertType in paymentAlert.service.ts
+  referenceId  String // Razorpay id of the order/refund/dispute/subscription/link
+  severity     String // CRITICAL, WARNING, INFO
+  status       String    @default("OPEN") // OPEN, RESOLVED
+  title        String
+  detail       String?
+  amountPaise  Int?
+  customerId   String?
+  customerName String?
+  contact      String?
+  eventAt      DateTime
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+
+  @@unique([type, referenceId])
+  @@index([status, eventAt])
 }
 
 model LocationChangeRequest {

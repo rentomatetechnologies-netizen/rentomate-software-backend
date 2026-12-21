@@ -16,14 +16,34 @@ async function markPaymentLinkPaid(recordId, transactionId) {
         return null;
     if (record.status === "PAID")
         return record;
-    const updated = await prisma_1.prisma.paymentLinkRequest.update({
-        where: { id: record.id },
+    // Only one caller can flip the status, so a webhook and a sync arriving
+    // together can't both record the payment.
+    const claimed = await prisma_1.prisma.paymentLinkRequest.updateMany({
+        where: { id: record.id, status: { not: "PAID" } },
         data: {
             status: "PAID",
             razorpayPaymentId: transactionId,
             paidAt: new Date()
         }
     });
+    const updated = await prisma_1.prisma.paymentLinkRequest.findUniqueOrThrow({ where: { id: record.id } });
+    if (claimed.count === 0)
+        return updated;
+    try {
+        await recordLinkPayment(record, transactionId);
+    }
+    catch (error) {
+        // Give the claim back, otherwise a retry would see PAID and skip the
+        // receipt or plan change that never happened.
+        await prisma_1.prisma.paymentLinkRequest.update({
+            where: { id: record.id },
+            data: { status: record.status, razorpayPaymentId: null, paidAt: null }
+        });
+        throw error;
+    }
+    return updated;
+}
+async function recordLinkPayment(record, transactionId) {
     const paymentMethod = transactionId ? "Razorpay" : "Manual";
     const amount = Number(record.amount); // record.amount is a Prisma Decimal
     // A "Change Plan" top-up link paying off applies the plan change right
@@ -37,6 +57,7 @@ async function markPaymentLinkPaid(recordId, transactionId) {
             customerId: record.customerId,
             newPlanDuration: record.planChangeTargetDuration,
             amountHandled: amount,
+            isTopUp: true,
             paymentMethod,
             transactionId
         });
@@ -53,7 +74,6 @@ async function markPaymentLinkPaid(recordId, transactionId) {
             status: "FUNDED"
         });
     }
-    return updated;
 }
 // Queries Razorpay directly for any pending (CREATED) payment links for a
 // customer and synchronizes their status. This ensures that if a webhook was

@@ -1,8 +1,9 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { razorpay } from "../config/razorpay";
 import { createInvoice } from "./invoice.service";
 import { calculateNextBillingDate, addBillingMonths } from "../utils/billing";
-import { rentalAmountForPlan } from "../utils/planPricing";
+import { rentFor } from "../utils/planPricing";
 
 interface ActivateRentalCycleInput {
   rentalPlanDuration: number;
@@ -12,7 +13,7 @@ interface ActivateRentalCycleInput {
   // fixed at mandate-authorization time, predating a later price change.
   // Callers that ARE authorizing a fresh charge right now (a one-off
   // manual rent payment, or the first autopay charge) should pass
-  // rentalAmountForPlan(rentalPlanDuration) themselves.
+  // rentFor(customer, rentalPlanDuration) themselves.
   rentalAmount: number;
   transactionId: string;
   orderId?: string;
@@ -23,19 +24,30 @@ interface ActivateRentalCycleInput {
 // autopay recurring charges (subscription.charged webhook) — marks the
 // subscription active, extends the rental period by one month, and records one
 // RENTAL invoice.
+//
+// The browser and the webhook can report the same payment at the same instant,
+// so the customer row is locked first: the second caller waits, then finds the
+// invoice below and stops, instead of extending the rent by two months.
 export async function activateRentalCycle(customerId: string, input: ActivateRentalCycleInput) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Customer" WHERE id = ${customerId} FOR UPDATE`;
+    return recordRentalCycle(tx, customerId, input);
+  });
+}
+
+async function recordRentalCycle(tx: Prisma.TransactionClient, customerId: string, input: ActivateRentalCycleInput) {
   // Idempotent: a duplicate client call (retry, double-submit, or a race
   // between the checkout handler and a webhook) for the same Razorpay
   // payment must not record it — and therefore charge the customer's plan
   // dates/invoice — twice. Mirrors the same guard already used on the
   // subscription.charged webhook handler.
-  const existingInvoice = await prisma.invoice.findFirst({ where: { transactionId: input.transactionId } });
+  const existingInvoice = await tx.invoice.findFirst({ where: { transactionId: input.transactionId } });
   if (existingInvoice) {
-    const existingCustomer = await prisma.customer.findUniqueOrThrow({ where: { id: customerId } });
+    const existingCustomer = await tx.customer.findUniqueOrThrow({ where: { id: customerId } });
     return { customer: existingCustomer, invoice: existingInvoice };
   }
 
-  const existingCustomer = await prisma.customer.findUniqueOrThrow({ where: { id: customerId } });
+  const existingCustomer = await tx.customer.findUniqueOrThrow({ where: { id: customerId } });
 
   const now = new Date();
   const isFirstActivation = !existingCustomer.planStartDate;
@@ -82,7 +94,7 @@ export async function activateRentalCycle(customerId: string, input: ActivateRen
     cycleEndDate.setDate(cycleEndDate.getDate() - 1);
   }
 
-  const customer = await prisma.customer.update({
+  const customer = await tx.customer.update({
     where: { id: customerId },
     data: {
       rentalPlanDuration: input.rentalPlanDuration,
@@ -109,7 +121,7 @@ export async function activateRentalCycle(customerId: string, input: ActivateRen
     status: "FUNDED",
     rentStartDate: cycleStartDate,
     rentEndDate: cycleEndDate
-  });
+  }, tx);
 
   return { customer, invoice };
 }
@@ -137,7 +149,7 @@ export async function createAutopaySubscription(customerId: string, rentalPlanDu
     throw new Error("Autopay is already active for this customer");
   }
 
-  const rentalAmount = rentalAmountForPlan(rentalPlanDuration);
+  const rentalAmount = await rentFor(customer, rentalPlanDuration);
 
   const plan = await razorpay.plans.create({
     period: "monthly",

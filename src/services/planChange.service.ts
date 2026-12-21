@@ -1,12 +1,16 @@
 import { prisma } from "../config/prisma";
 import { createInvoice } from "./invoice.service";
-import { securityDepositAmount, rentalAmountForPlan } from "../utils/planPricing";
+import { depositHeldFor, getPlanPricing } from "../utils/planPricing";
 import { addBillingMonths } from "../utils/billing";
 
 interface ApplyPlanChangeInput {
   customerId: string;
   newPlanDuration: number;
   amountHandled?: number; // falls back to the computed deposit difference if omitted
+  // Set when the customer has already paid a top-up link. Without it, a price
+  // edit between sending the link and the payment could flip the difference and
+  // record the money received as a refund.
+  isTopUp?: boolean;
   paymentMethod: "Manual" | "Razorpay";
   transactionId?: string | null;
 }
@@ -30,9 +34,11 @@ export async function applyPlanChange(input: ApplyPlanChangeInput) {
     return { status: "already_on_plan" as const, customer };
   }
 
-  const oldDeposit = securityDepositAmount(customer.planDuration);
-  const newDeposit = securityDepositAmount(newPlanDuration);
+  const newPlan = await getPlanPricing(newPlanDuration);
+  const oldDeposit = await depositHeldFor(customer);
+  const newDeposit = newPlan.securityDeposit;
   const difference = newDeposit - oldDeposit;
+  const isTopUp = input.isTopUp ?? difference > 0;
   const reason = `Plan changed from ${customer.planDuration} to ${newPlanDuration} months`;
 
   const recordedAmount = Number.isFinite(input.amountHandled) && (input.amountHandled as number) >= 0
@@ -52,7 +58,8 @@ export async function applyPlanChange(input: ApplyPlanChangeInput) {
     data: {
       planDuration: newPlanDuration,
       rentalPlanDuration: newPlanDuration,
-      rentalAmount: rentalAmountForPlan(newPlanDuration),
+      rentalAmount: newPlan.monthlyRent,
+      securityDepositAmount: isTopUp ? oldDeposit + Math.round(recordedAmount) : newDeposit,
       planEndDate,
       // One-time proof for this specific downgrade — clear both so the next
       // downgrade can't be confirmed off a stale upload or refund id.
@@ -63,8 +70,10 @@ export async function applyPlanChange(input: ApplyPlanChangeInput) {
     }
   });
 
-  const invoice = await createInvoice(
-    difference > 0
+  // Both plans can carry the same deposit, in which case no money moves and
+  // there is nothing to put on a receipt.
+  const invoice = recordedAmount === 0 && difference === 0 ? null : await createInvoice(
+    isTopUp
       ? {
           type: "SECURITY_DEPOSIT",
           customerId: customer.id,
