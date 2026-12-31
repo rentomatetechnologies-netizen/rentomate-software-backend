@@ -6,12 +6,12 @@ import { Customer, Invoice } from "@prisma/client";
 import { company } from "../config/company";
 import { env } from "../config/env";
 
-const LOGO_PATH = path.join(__dirname, "..", "assets", "logo.svg");
+const LOGO_PATH = path.join(__dirname, "..", "assets", "rentomate-logo.png");
 
 let logoPngPromise: Promise<Buffer> | null = null;
 function getLogoPng(): Promise<Buffer> {
   if (!logoPngPromise) {
-    logoPngPromise = sharp(LOGO_PATH, { density: 300 }).resize({ height: 200 }).png().toBuffer();
+    logoPngPromise = sharp(LOGO_PATH).resize({ height: 200 }).png().toBuffer();
   }
   return logoPngPromise;
 }
@@ -48,7 +48,7 @@ const SECURITY_DEPOSIT_TERMS: TermItem[] = [
   },
   {
     label: "Product Ownership",
-    text: "The product and all ancillary hardware remain the exclusive property of AKVINZ. The Subscriber obtains only a non-transferable, temporary right to use the asset."
+    text: "The product and all ancillary hardware remain the exclusive property of Ragavi Enterprises. The Subscriber obtains only a non-transferable, temporary right to use the asset."
   },
   {
     label: "Product Care & Boundaries",
@@ -81,7 +81,7 @@ const DEFAULT_TERMS: TermItem[] = [
   },
   {
     label: "Product Ownership",
-    text: "The Product remains the exclusive property of AKVINZ. The Subscriber receives only a non-transferable right to use the Product at the registered address."
+    text: "The Product remains the exclusive property of Ragavi Enterprises. The Subscriber receives only a non-transferable right to use the Product at the registered address."
   },
   {
     label: "Product Care",
@@ -149,18 +149,19 @@ export async function renderInvoicePdf(invoice: Invoice, customer: Customer): Pr
   const margin = doc.page.margins.left;
   const contentWidth = pageWidth - margin * 2;
 
-  // Header band
+  // Header band — light, because the logo's lettering is dark navy.
   const headerHeight = 65;
-  doc.rect(0, 0, pageWidth, headerHeight).fill("#131724");
-  const logoHeight = 22;
-  const logoWidth = (200 / 200) * logoHeight * (260 / 48); // logo viewBox is 260x48
+  doc.rect(0, 0, pageWidth, headerHeight).fill("#f7f8fa");
+  doc.rect(0, headerHeight - 2, pageWidth, 2).fill("#f26522");
+  const logoHeight = 30;
+  const logoWidth = logoHeight * (1114 / 260); // logo image is 1114x260
   doc.image(logoPng, pageWidth - margin - logoWidth, (headerHeight - logoHeight) / 2, { height: logoHeight });
 
   // Title block. Measure the title's actual wrapped height instead of
-  // assuming one line, since "Rent O Mate By Akvinz — Payment Receipt for
-  // {name}" can run long enough to wrap depending on the customer's name.
+  // assuming one line, since "Rentomate — Payment Receipt for {name}"
+  // can run long enough to wrap depending on the customer's name.
   let y = headerHeight + 18;
-  const titleText = `Rent O Mate By Akvinz — Payment Receipt for ${customer.fullName}`;
+  const titleText = `${company.tradeName} — Payment Receipt for ${customer.fullName}`;
   doc.font("Helvetica-Bold").fontSize(14);
   const titleHeight = doc.heightOfString(titleText, { width: contentWidth });
   doc.fillColor("#111827").text(titleText, margin, y, { width: contentWidth });

@@ -34,6 +34,27 @@ async function recordRentalCycle(tx, customerId, input) {
         return { customer: existingCustomer, invoice: existingInvoice };
     }
     const existingCustomer = await tx.customer.findUniqueOrThrow({ where: { id: customerId } });
+    // The discounted first month of a special plan. It must never become the
+    // customer's ongoing rent.
+    const isFirstMonthOffer = existingCustomer.firstMonthRent !== null &&
+        input.rentalAmount === existingCustomer.firstMonthRent &&
+        existingCustomer.rentalAmount !== null &&
+        existingCustomer.rentalAmount > existingCustomer.firstMonthRent;
+    // Paid twice, e.g. from two checkouts opened before the first went through.
+    // Keep a receipt, but the discounted price only buys one month.
+    if (isFirstMonthOffer && existingCustomer.planStartDate) {
+        const invoice = await (0, invoice_service_1.createInvoice)({
+            type: "RENTAL",
+            customerId,
+            productType: "Water Purifier",
+            amount: input.rentalAmount,
+            paymentMethod: input.paymentMethod,
+            transactionId: input.transactionId,
+            status: "FUNDED",
+            reason: "First-month offer already used. This payment did not extend the rental period."
+        }, tx);
+        return { customer: existingCustomer, invoice };
+    }
     const now = new Date();
     const isFirstActivation = !existingCustomer.planStartDate;
     let billingDay;
@@ -80,7 +101,7 @@ async function recordRentalCycle(tx, customerId, input) {
         where: { id: customerId },
         data: {
             rentalPlanDuration: input.rentalPlanDuration,
-            rentalAmount: input.rentalAmount,
+            rentalAmount: isFirstMonthOffer ? existingCustomer.rentalAmount : input.rentalAmount,
             subscriptionStatus: "ACTIVE",
             currentRentStartDate,
             currentRentEndDate: cycleEndDate,
@@ -132,12 +153,23 @@ async function createAutopaySubscription(customerId, rentalPlanDuration) {
         period: "monthly",
         interval: 1,
         item: {
-            name: `AKVINZ Rental Autopay - ${rentalPlanDuration} Month Plan`,
+            name: `Rentomate Rental Autopay - ${rentalPlanDuration} Month Plan`,
             amount: rentalAmount * 100,
             currency: "INR"
         }
     });
+    // Special plan with a discounted first month: collect the discount now, as
+    // the upfront amount on the mandate, and start the full monthly charge one
+    // month from today. The customer approves once; Razorpay does the rest.
+    const now = new Date();
+    const firstMonthOffer = (0, planPricing_1.isFirstMonthOfferDue)(customer)
+        ? {
+            start_at: Math.floor((0, billing_1.addBillingMonths)(now, 1, now.getDate()).getTime() / 1000),
+            addons: [{ item: { name: "First month rent", amount: customer.firstMonthRent * 100, currency: "INR" } }]
+        }
+        : {};
     const subscription = await razorpay_1.razorpay.subscriptions.create({
+        ...firstMonthOffer,
         plan_id: plan.id,
         customer_notify: 1,
         total_count: 100,

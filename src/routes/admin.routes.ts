@@ -39,7 +39,9 @@ router.post(
     { name: "panBackFile", maxCount: 1 },
     { name: "residenceFile", maxCount: 1 },
     { name: "planChangeRefundProofFile", maxCount: 1 },
-    { name: "installationProofFile", maxCount: 1 }
+    { name: "installationProofFile", maxCount: 1 },
+    { name: "customerPhotoFile", maxCount: 1 },
+    { name: "signedAgreementFile", maxCount: 1 }
   ]),
   uploadCustomerDocuments
 );

@@ -1,7 +1,7 @@
 import { prisma } from "../config/prisma";
 import { razorpay } from "../config/razorpay";
 import { createInvoice } from "./invoice.service";
-import { getPlanPricing } from "../utils/planPricing";
+import { quoteForDraft } from "../utils/planPricing";
 
 type FinalizeRegistrationResult =
   | { status: "already_finalized"; customer: Awaited<ReturnType<typeof prisma.customer.findFirst>>; invoiceId: string | null }
@@ -73,13 +73,21 @@ export async function finalizeRegistration(
   // price is only a fallback, for orders created before the note existed or if
   // Razorpay can't be reached.
   const order = await razorpay.orders.fetch(razorpayOrderId).catch(() => null);
-  const quotedRent = Number((order?.notes as any)?.monthlyRent);
+  const notes = (order?.notes ?? {}) as Record<string, string | undefined>;
   let deposit = order ? Number(order.amount) / 100 : 0;
-  let monthlyRent = quotedRent;
+  let monthlyRent = Number(notes.monthlyRent);
+  let planDuration = Number(notes.planDuration) || draft.planDuration;
+  let specialPlanName = notes.specialPlanName ?? null;
+  let firstMonthRent = Number(notes.firstMonthRent) || null;
   if (!deposit || !monthlyRent) {
-    const plan = await getPlanPricing(draft.planDuration);
+    // includeEnded: they have already paid, so honour the offer regardless.
+    const plan = await quoteForDraft(draft, { includeEnded: true });
+    if (!plan) throw new Error("The special plan for this registration no longer exists");
     deposit = deposit || plan.securityDeposit;
-    monthlyRent = monthlyRent || plan.monthlyRent;
+    monthlyRent = plan.monthlyRent;
+    planDuration = plan.planDuration;
+    specialPlanName = plan.specialPlanName;
+    firstMonthRent = plan.firstMonthRent;
   }
 
   const customer = await prisma.customer.create({
@@ -92,7 +100,9 @@ export async function finalizeRegistration(
       city: draft.city,
       state: draft.state,
       pincode: draft.pincode,
-      planDuration: draft.planDuration,
+      planDuration,
+      specialPlanName,
+      firstMonthRent,
       securityDepositAmount: deposit,
       rentalAmount: monthlyRent,
       houseType: draft.houseType,
@@ -101,6 +111,7 @@ export async function finalizeRegistration(
       panFrontImageUrl: draft.panFrontImageUrl,
       panBackImageUrl: draft.panBackImageUrl,
       residenceDocUrl: draft.residenceDocUrl,
+      residenceDocType: draft.residenceDocType,
       paymentStatus: "COMPLETED",
       razorpayOrderId,
       razorpayPaymentId,

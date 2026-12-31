@@ -55,22 +55,34 @@ function login(req, res) {
     const token = jsonwebtoken_1.default.sign({ email, role: "admin" }, env_1.env.admin.jwtSecret, { expiresIn: "12h" });
     res.json({ success: true, token });
 }
+// Second contact number, stored as 10 digits. Accepts spaces, dashes and a
+// leading +91 or 0; blank clears it.
+function parseAlternateNumber(value, mobileNumber) {
+    const digits = String(value ?? "").replace(/\D/g, "");
+    if (!String(value ?? "").trim())
+        return { value: null };
+    const number = digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits.length === 11 && digits.startsWith("0") ? digits.slice(1) : digits;
+    if (number.length !== 10)
+        return { value: null, error: "Alternate number must be 10 digits" };
+    if (number === mobileNumber.replace(/\D/g, "").slice(-10)) {
+        return { value: null, error: "Alternate number must be different from the mobile number" };
+    }
+    return { value: number };
+}
 // Builds a Prisma date-range filter for a `from`/`to` query pair (both
 // optional, either can be omitted). Returns undefined entirely when neither
 // is set, so callers can spread it into a `where` clause without adding an
 // empty {gte: undefined, lte: undefined} object. `to` is treated as
-// inclusive of the whole day.
+// inclusive of the whole day. Days are India days (IST), whatever timezone the
+// server runs in, so they match the dates shown in the dashboard.
 function dateRangeFilter(from, to) {
     if (!from && !to)
         return undefined;
     const filter = {};
     if (from)
-        filter.gte = new Date(from);
-    if (to) {
-        const end = new Date(to);
-        end.setHours(23, 59, 59, 999);
-        filter.lte = end;
-    }
+        filter.gte = new Date(`${from}T00:00:00+05:30`);
+    if (to)
+        filter.lte = new Date(`${to}T23:59:59.999+05:30`);
     return filter;
 }
 // "Assets Received" has no single-query answer: it's the count of customers
@@ -119,9 +131,10 @@ async function getStats(req, res) {
         // invoice for offline signups have no Invoice row at all, so relying on
         // Invoice rows would silently exclude them.
         const subscriberWhere = { paymentStatus: { not: "REFUNDED" } };
-        const [totalCustomers, totalSubscribers, twelveMonthCustomers, twentyFourMonthCustomers, rentalPaidInvoices, rentalDue, returnsInitiated, refundedInvoices, rentalRevenueAgg, totalDepositsAgg, assetsReceived] = await Promise.all([
+        const [totalCustomers, totalSubscribers, sixMonthCustomers, twelveMonthCustomers, twentyFourMonthCustomers, rentalPaidInvoices, rentalDue, returnsInitiated, refundedInvoices, rentalRevenueAgg, totalDepositsAgg, assetsReceived] = await Promise.all([
             prisma_1.prisma.customer.count({ where: { createdAt: range } }),
             prisma_1.prisma.customer.count({ where: { ...subscriberWhere, createdAt: range } }),
+            prisma_1.prisma.customer.count({ where: { ...subscriberWhere, planDuration: 6, createdAt: range } }),
             prisma_1.prisma.customer.count({ where: { ...subscriberWhere, planDuration: 12, createdAt: range } }),
             prisma_1.prisma.customer.count({ where: { ...subscriberWhere, planDuration: 24, createdAt: range } }),
             prisma_1.prisma.invoice.findMany({
@@ -145,6 +158,7 @@ async function getStats(req, res) {
             stats: {
                 totalCustomers,
                 totalSubscribers,
+                sixMonthCustomers,
                 twelveMonthCustomers,
                 twentyFourMonthCustomers,
                 rentalPaid: rentalPaidInvoices.length,
@@ -163,7 +177,7 @@ async function getStats(req, res) {
 }
 async function listCustomers(req, res) {
     try {
-        const { search, paymentStatus, subscriptionStatus, returnRequested, page = "1", limit = "20" } = req.query;
+        const { search, paymentStatus, subscriptionStatus, returnRequested, from, to, page = "1", limit = "20" } = req.query;
         const pageNum = Math.max(parseInt(page) || 1, 1);
         const limitNum = Math.min(Math.max(parseInt(limit) || 20, 1), 100);
         const where = {};
@@ -171,7 +185,8 @@ async function listCustomers(req, res) {
             where.OR = [
                 { fullName: { contains: search, mode: "insensitive" } },
                 { email: { contains: search, mode: "insensitive" } },
-                { mobileNumber: { contains: search, mode: "insensitive" } }
+                { mobileNumber: { contains: search, mode: "insensitive" } },
+                { alternateNumber: { contains: search } }
             ];
         }
         if (paymentStatus)
@@ -180,6 +195,9 @@ async function listCustomers(req, res) {
             where.subscriptionStatus = subscriptionStatus;
         if (returnRequested)
             where.returnRequested = returnRequested === "true";
+        const joined = dateRangeFilter(from, to);
+        if (joined)
+            where.createdAt = joined;
         const [customers, total] = await Promise.all([
             prisma_1.prisma.customer.findMany({
                 where,
@@ -253,29 +271,49 @@ async function deleteDraft(req, res) {
         res.status(500).json({ success: false, message: error.message });
     }
 }
+// Must match RESIDENCE_PROOFS in the frontend's lib/residence.ts.
+const RESIDENCE_PROOFS = {
+    permanent: ["EB Bill", "Gas Bill"],
+    rent: ["Rental Agreement", "Employee ID", "Student ID"]
+};
+const DEPOSIT_PAYMENT_METHODS = ["UPI", "Bank Transfer"]; // digital only
 // Lets an admin add a customer directly — no OTP, no draft, no payment
 // flow. Used for entries that happened outside the normal online journey
-// (e.g. an offline/cash signup). paymentStatus is set to COMPLETED since
+// (e.g. an offline signup). paymentStatus is set to COMPLETED since
 // there's no real online payment to leave PENDING against; PENDING isn't a
 // selectable option in the admin edit form's Payment Status dropdown, so
 // leaving it there would strand the customer with no way to change it via
 // the UI.
 async function createCustomer(req, res) {
     try {
-        const { fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, depositPaymentMethod, depositTransactionId } = req.body;
+        const { fullName, mobileNumber, alternateNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, specialPlanId, houseType, residenceDocType, depositPaymentMethod, depositTransactionId } = req.body;
         if (!fullName || !mobileNumber || !email || !addressLine1 || !city || !state || !pincode || !planDuration || !houseType) {
             return res.status(400).json({ success: false, message: "Please fill in all required fields." });
         }
+        if (!DEPOSIT_PAYMENT_METHODS.includes(depositPaymentMethod)) {
+            return res.status(400).json({ success: false, message: `Deposit payment method must be ${DEPOSIT_PAYMENT_METHODS.join(" or ")}` });
+        }
+        const alternate = parseAlternateNumber(alternateNumber, mobileNumber);
+        if (alternate.error)
+            return res.status(400).json({ success: false, message: alternate.error });
         const files = req.files;
+        const residenceDocUrl = files ? (0, fileUrl_1.buildFileUrl)(files, "residenceFile") : null;
+        if (residenceDocUrl && !RESIDENCE_PROOFS[houseType]?.includes(residenceDocType)) {
+            return res.status(400).json({ success: false, message: "Choose which residence proof you are uploading." });
+        }
         const parsedPlanDuration = parseInt(planDuration);
         if (!(0, planPricing_1.isPlanDuration)(parsedPlanDuration)) {
-            return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
+            return res.status(400).json({ success: false, message: planPricing_1.PLAN_DURATION_ERROR });
         }
-        const plan = await (0, planPricing_1.getPlanPricing)(parsedPlanDuration);
+        const plan = await (0, planPricing_1.quoteForDraft)({ planDuration: parsedPlanDuration, specialPlanId: specialPlanId || null });
+        if (!plan || plan.planDuration !== parsedPlanDuration) {
+            return res.status(400).json({ success: false, code: "OFFER_ENDED", message: "That special plan is not running now. The default price is selected instead; check it and save again." });
+        }
         const customer = await prisma_1.prisma.customer.create({
             data: {
                 fullName,
                 mobileNumber,
+                alternateNumber: alternate.value,
                 email,
                 addressLine1,
                 addressLine2: addressLine2 || null,
@@ -285,13 +323,15 @@ async function createCustomer(req, res) {
                 planDuration: parsedPlanDuration,
                 securityDepositAmount: plan.securityDeposit,
                 rentalAmount: plan.monthlyRent,
+                specialPlanName: plan.specialPlanName,
+                firstMonthRent: plan.firstMonthRent,
                 houseType,
                 paymentStatus: "COMPLETED",
                 aadharFrontImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "aadharFrontFile") : null,
                 aadharBackImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "aadharBackFile") : null,
                 panFrontImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "panFrontFile") : null,
-                panBackImageUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "panBackFile") : null,
-                residenceDocUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "residenceFile") : null,
+                residenceDocUrl,
+                residenceDocType: residenceDocUrl ? residenceDocType : null,
                 installationProofUrl: files ? (0, fileUrl_1.buildFileUrl)(files, "installationProofFile") : null
             }
         });
@@ -304,7 +344,7 @@ async function createCustomer(req, res) {
             customerId: customer.id,
             productType: "Refundable Security Deposit",
             amount: plan.securityDeposit,
-            paymentMethod: depositPaymentMethod || "Cash",
+            paymentMethod: depositPaymentMethod,
             transactionId: depositTransactionId || null,
             status: "FUNDED"
         });
@@ -326,7 +366,9 @@ const DOCUMENT_UPLOAD_FIELDS = {
     panBackFile: "panBackImageUrl",
     residenceFile: "residenceDocUrl",
     planChangeRefundProofFile: "planChangeRefundProofUrl",
-    installationProofFile: "installationProofUrl"
+    installationProofFile: "installationProofUrl",
+    customerPhotoFile: "customerPhotoUrl",
+    signedAgreementFile: "signedAgreementUrl"
 };
 const DOCUMENT_DB_FIELDS = new Set(Object.values(DOCUMENT_UPLOAD_FIELDS));
 // Lets an admin upload or replace a customer's KYC documents after the
@@ -350,6 +392,9 @@ async function uploadCustomerDocuments(req, res) {
             if (url)
                 data[dbField] = url;
         }
+        // The replacement may be a different kind of proof, so drop the old label.
+        if (data.residenceDocUrl)
+            data.residenceDocType = null;
         // Exclusivity check: reject manual proof if Razorpay refund has been initiated
         if (data.planChangeRefundProofUrl && (existingCustomer.planChangeRazorpayRefundId || existingCustomer.planChangeRefundStatus === "REFUND_SUCCESS" || existingCustomer.planChangeRefundStatus === "REFUND_PROCESSING")) {
             return res.status(400).json({
@@ -378,7 +423,7 @@ async function deleteCustomerDocument(req, res) {
         }
         const customer = await prisma_1.prisma.customer.update({
             where: { id: req.params.id },
-            data: { [field]: null }
+            data: { [field]: null, ...(field === "residenceDocUrl" ? { residenceDocType: null } : {}) }
         });
         res.json({ success: true, customer });
     }
@@ -484,6 +529,13 @@ async function updateCustomer(req, res) {
             data.refundAmount = data.refundAmount === "" ? null : parseInt(data.refundAmount);
         if (data.returnRequested !== undefined)
             data.returnRequested = data.returnRequested === true || data.returnRequested === "true";
+        if (req.body.alternateNumber !== undefined) {
+            const current = await prisma_1.prisma.customer.findUnique({ where: { id: req.params.id }, select: { mobileNumber: true } });
+            const alternate = parseAlternateNumber(req.body.alternateNumber, data.mobileNumber ?? current?.mobileNumber ?? "");
+            if (alternate.error)
+                return res.status(400).json({ success: false, message: alternate.error });
+            data.alternateNumber = alternate.value;
+        }
         const customer = await prisma_1.prisma.customer.update({
             where: { id: req.params.id },
             data
@@ -531,7 +583,7 @@ async function createPaymentLink(req, res) {
         // top-up — once it's paid, the plan change applies automatically
         // instead of needing a separate manual confirmation.
         const planChangeTargetDuration = Number(req.body.planChangeTargetDuration);
-        const hasPlanChangeTarget = planChangeTargetDuration === 12 || planChangeTargetDuration === 24;
+        const hasPlanChangeTarget = (0, planPricing_1.isPlanDuration)(planChangeTargetDuration);
         // The plan-change top-up link is self-explanatory and generated
         // programmatically, so it gets a fixed reason instead of asking the
         // admin to type one; every other "Collect From Customer" link requires
@@ -729,7 +781,7 @@ async function markPaymentLinkAsPaid(req, res) {
         res.status(500).json({ success: false, message: error.message });
     }
 }
-// Switches a customer between the 12-month and 24-month plans (amounts per
+// Switches a customer between plan lengths (amounts per
 // planPricing.ts). The deposit difference is recorded as a top-up invoice
 // (upgrade) or a refund invoice (downgrade) so it stays auditable alongside
 // the customer's other receipts.
@@ -737,7 +789,7 @@ async function changePlan(req, res) {
     try {
         const newPlanDuration = Number(req.body.newPlanDuration);
         if (newPlanDuration !== 12 && newPlanDuration !== 24) {
-            return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
+            return res.status(400).json({ success: false, message: planPricing_1.PLAN_DURATION_ERROR });
         }
         const customerId = req.params.id;
         await (0, paymentLink_service_1.syncCustomerPaymentLinks)(customerId);
@@ -885,7 +937,7 @@ async function requestRefundOtp(req, res) {
         // Calculate required refund amount (original plan deposit - new plan deposit)
         const newPlanDuration = Number(req.body.newPlanDuration);
         if (newPlanDuration !== 12 && newPlanDuration !== 24) {
-            return res.status(400).json({ success: false, message: "Plan must be 12 or 24 months" });
+            return res.status(400).json({ success: false, message: planPricing_1.PLAN_DURATION_ERROR });
         }
         const difference = (await (0, planPricing_1.getPlanPricing)(newPlanDuration)).securityDeposit - (await (0, planPricing_1.depositHeldFor)(customer));
         if (difference >= 0) {

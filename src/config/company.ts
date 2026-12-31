@@ -1,7 +1,7 @@
 // Legal/contact details printed on generated PDF receipts. Edit here only —
 // nothing else in the codebase should hardcode these values.
 export const company = {
-  tradeName: "Rent O Mate By AKVINZ",
+  tradeName: "Rentomate",
   legalName: "Ragavi Enterprises",
   gstin: "33AOHPR6688C1ZN",
   pan: "AOHPR6688C", // chars 3-12 of the GSTIN above
@@ -11,7 +11,7 @@ export const company = {
     "Coimbatore, Tamil Nadu - 641014"
   ],
   email: "rentomate@akvinz.com",
-  website: "www.akvinz.com",
+  website: "www.rentomate.life",
   supportEmail: "rentomate@akvinz.com",
   whatsapp: "81100-16161" // WhatsApp only
 };

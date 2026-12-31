@@ -9,7 +9,7 @@ datasource db {
 // Admin-editable plan prices, one row per plan length. Used for new signups
 // and plan changes; existing customers keep the amounts on their own record.
 model PlanPricing {
-  planDuration    Int      @id // 12 or 24
+  planDuration    Int      @id // 6, 12 or 24
   name            String
   monthlyRent     Int // INR
   securityDeposit Int // INR
@@ -17,11 +17,29 @@ model PlanPricing {
   updatedAt       DateTime @default(now()) @updatedAt
 }
 
+// The "special" variant of a plan: a named campaign that replaces that plan's
+// default price between two dates, after which the default applies again. Only
+// its end date can change later: prices can't be edited, so to change one, end
+// it and create another. Campaigns for the same plan never overlap.
+model SpecialPlan {
+  id              String    @id @default(cuid())
+  name            String
+  planDuration    Int // months
+  monthlyRent     Int // INR
+  firstMonthRent  Int? // INR, only when the first month is discounted
+  securityDeposit Int // INR
+  startsAt        DateTime? // start of the first day (IST); null means already started
+  active          Boolean   @default(true)
+  expiresAt       DateTime? // end of the last day (IST) the link accepts registrations; null only on offers older than this field
+  createdAt       DateTime  @default(now())
+}
+
 model Customer {
-  id           String @id @default(cuid())
-  fullName     String
-  mobileNumber String @unique
-  email        String @unique
+  id              String  @id @default(cuid())
+  fullName        String
+  mobileNumber    String  @unique
+  alternateNumber String? // second contact number, 10 digits; not used for OTP or login
+  email           String  @unique
 
   // Address details
   addressLine1 String
@@ -31,7 +49,7 @@ model Customer {
   state        String
   pincode      String
 
-  planDuration Int // 12 or 24
+  planDuration Int // 12 or 24, or any length on a special plan
   houseType    String // "permanent" or "rent"
 
   // Document references (S3 URLs, file paths, etc.)
@@ -39,8 +57,11 @@ model Customer {
   aadharBackImageUrl   String?
   panFrontImageUrl     String?
   panBackImageUrl      String?
-  residenceDocUrl      String? // EB Bill or Rental Agreement
+  residenceDocUrl      String?
+  residenceDocType     String? // which proof residenceDocUrl is, e.g. "EB Bill"
   installationProofUrl String? // Investigation/installation form photo, uploaded after the machine is installed
+  customerPhotoUrl     String? // photo of the customer, taken at installation
+  signedAgreementUrl   String? // scan of the signed agreement, uploaded after installation
 
   // Payment info
   paymentStatus     String  @default("PENDING") // PENDING, COMPLETED, FAILED
@@ -51,6 +72,8 @@ model Customer {
   rentalPlanDuration    Int? // 12 or 24
   rentalAmount          Int? // agreed monthly rent, locked at signup (see planPricing.ts)
   securityDepositAmount Int? // deposit currently held for this customer
+  specialPlanName       String? // offer they signed up on, if any
+  firstMonthRent        Int? // discounted first rent payment; rentalAmount applies after it
   subscriptionStatus    String    @default("INACTIVE") // INACTIVE, ACTIVE, CANCELLED, PENDING_DUE
   lastPaymentDate       DateTime?
   billingDay            Int? // day-of-month billing anchor (from currentRentStartDate), used to compute every renewal so drift doesn't accumulate month over month
@@ -260,6 +283,7 @@ model CustomerDraft {
   state            String?
   pincode          String?
   planDuration     Int?
+  specialPlanId    String? // offer link they are registering through
   houseType        String?
   residenceDocType String?
 

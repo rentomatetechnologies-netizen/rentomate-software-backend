@@ -31,7 +31,9 @@ router.post("/admin/customers/:id/documents", requireAdmin_1.requireAdmin, uploa
     { name: "panBackFile", maxCount: 1 },
     { name: "residenceFile", maxCount: 1 },
     { name: "planChangeRefundProofFile", maxCount: 1 },
-    { name: "installationProofFile", maxCount: 1 }
+    { name: "installationProofFile", maxCount: 1 },
+    { name: "customerPhotoFile", maxCount: 1 },
+    { name: "signedAgreementFile", maxCount: 1 }
 ]), admin_controller_1.uploadCustomerDocuments);
 router.delete("/admin/customers/:id/documents/:field", requireAdmin_1.requireAdmin, admin_controller_1.deleteCustomerDocument);
 router.get("/admin/drafts", requireAdmin_1.requireAdmin, admin_controller_1.listDrafts);

@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.handleRazorpayEvent = handleRazorpayEvent;
 const prisma_1 = require("../config/prisma");
+const razorpay_1 = require("../config/razorpay");
+const planPricing_1 = require("../utils/planPricing");
 const paymentLink_service_1 = require("./paymentLink.service");
 const registration_service_1 = require("./registration.service");
 const autopay_service_1 = require("./autopay.service");
@@ -155,6 +157,34 @@ const onSubscriptionCharged = async (payload) => {
     await (0, paymentAlert_service_1.resolveAlerts)("AUTOPAY", subscription.id);
     await (0, paymentAlert_service_1.resolveAlerts)("PAYMENT_FAILED", payment.order_id);
 };
+// The customer approved the mandate. Only matters for a discounted first
+// month: its upfront payment isn't guaranteed to arrive as
+// subscription.charged, so it is recorded here in case the browser closed
+// before calling /subscription/autopay/verify. Any other mandate is charged
+// immediately and handled by onSubscriptionCharged.
+const onSubscriptionAuthenticated = async (payload) => {
+    const subscription = entity(payload, "subscription");
+    if (!subscription?.id)
+        return;
+    const customer = await prisma_1.prisma.customer.findUnique({ where: { razorpaySubscriptionId: subscription.id } });
+    if (!customer || !(0, planPricing_1.isFirstMonthOfferDue)(customer))
+        return;
+    let paymentId = entity(payload, "payment")?.id;
+    if (!paymentId) {
+        const invoices = await razorpay_1.razorpay.invoices.all({ subscription_id: subscription.id });
+        paymentId = invoices.items?.find((i) => i.status === "paid" && i.payment_id)?.payment_id;
+    }
+    // Fail so Razorpay retries, rather than losing the payment.
+    if (!paymentId)
+        throw new Error(`No upfront payment found yet for subscription ${subscription.id}`);
+    await prisma_1.prisma.customer.update({ where: { id: customer.id }, data: { autopayStatus: "ACTIVE" } });
+    await (0, autopay_service_1.activateRentalCycle)(customer.id, {
+        rentalPlanDuration: Number(subscription.notes?.rentalPlanDuration) || customer.planDuration,
+        rentalAmount: customer.firstMonthRent,
+        transactionId: paymentId,
+        paymentMethod: "Razorpay"
+    });
+};
 const onPaymentFailed = async (payload, eventAt) => {
     const payment = entity(payload, "payment");
     if (!payment?.id)
@@ -238,6 +268,7 @@ const HANDLERS = {
     "payment_link.paid": onPaymentLinkPaid,
     "payment_link.expired": onPaymentLinkExpired,
     "payment.failed": onPaymentFailed,
+    "subscription.authenticated": onSubscriptionAuthenticated,
     "subscription.activated": setAutopayStatus("ACTIVE"),
     "subscription.charged": onSubscriptionCharged,
     "subscription.pending": onSubscriptionPending,

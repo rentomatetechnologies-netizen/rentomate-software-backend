@@ -59,13 +59,22 @@ async function finalizeRegistration(draftId, razorpayOrderId, razorpayPaymentId)
     // price is only a fallback, for orders created before the note existed or if
     // Razorpay can't be reached.
     const order = await razorpay_1.razorpay.orders.fetch(razorpayOrderId).catch(() => null);
-    const quotedRent = Number(order?.notes?.monthlyRent);
+    const notes = (order?.notes ?? {});
     let deposit = order ? Number(order.amount) / 100 : 0;
-    let monthlyRent = quotedRent;
+    let monthlyRent = Number(notes.monthlyRent);
+    let planDuration = Number(notes.planDuration) || draft.planDuration;
+    let specialPlanName = notes.specialPlanName ?? null;
+    let firstMonthRent = Number(notes.firstMonthRent) || null;
     if (!deposit || !monthlyRent) {
-        const plan = await (0, planPricing_1.getPlanPricing)(draft.planDuration);
+        // includeEnded: they have already paid, so honour the offer regardless.
+        const plan = await (0, planPricing_1.quoteForDraft)(draft, { includeEnded: true });
+        if (!plan)
+            throw new Error("The special plan for this registration no longer exists");
         deposit = deposit || plan.securityDeposit;
-        monthlyRent = monthlyRent || plan.monthlyRent;
+        monthlyRent = plan.monthlyRent;
+        planDuration = plan.planDuration;
+        specialPlanName = plan.specialPlanName;
+        firstMonthRent = plan.firstMonthRent;
     }
     const customer = await prisma_1.prisma.customer.create({
         data: {
@@ -77,7 +86,9 @@ async function finalizeRegistration(draftId, razorpayOrderId, razorpayPaymentId)
             city: draft.city,
             state: draft.state,
             pincode: draft.pincode,
-            planDuration: draft.planDuration,
+            planDuration,
+            specialPlanName,
+            firstMonthRent,
             securityDepositAmount: deposit,
             rentalAmount: monthlyRent,
             houseType: draft.houseType,
@@ -86,6 +97,7 @@ async function finalizeRegistration(draftId, razorpayOrderId, razorpayPaymentId)
             panFrontImageUrl: draft.panFrontImageUrl,
             panBackImageUrl: draft.panBackImageUrl,
             residenceDocUrl: draft.residenceDocUrl,
+            residenceDocType: draft.residenceDocType,
             paymentStatus: "COMPLETED",
             razorpayOrderId,
             razorpayPaymentId,

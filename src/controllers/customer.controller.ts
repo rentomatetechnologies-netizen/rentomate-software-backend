@@ -78,7 +78,8 @@ export async function register(req: Request, res: Response): Promise<any> {
       pincode,
       planDuration,
       houseType,
-      residenceDocType
+      residenceDocType,
+      specialPlanId
     } = req.body;
 
     if (!draftId) {
@@ -97,6 +98,7 @@ export async function register(req: Request, res: Response): Promise<any> {
       state,
       pincode,
       planDuration: planDuration ? parseInt(planDuration) : undefined,
+      specialPlanId: specialPlanId === "" ? null : specialPlanId,
       houseType,
       residenceDocType,
       // Fall back to undefined (not null) so re-submitting a resumed draft
@@ -140,7 +142,8 @@ export async function saveDraft(req: Request, res: Response): Promise<any> {
       pincode,
       planDuration,
       houseType,
-      residenceDocType
+      residenceDocType,
+      specialPlanId
     } = req.body;
 
     if (!draftId) {
@@ -157,6 +160,8 @@ export async function saveDraft(req: Request, res: Response): Promise<any> {
       state,
       pincode,
       planDuration: planDuration ? parseInt(planDuration) : undefined,
+      // "" means a standard plan, and clears an offer saved on this draft earlier.
+      specialPlanId: specialPlanId === "" ? null : specialPlanId,
       houseType,
       residenceDocType
     };

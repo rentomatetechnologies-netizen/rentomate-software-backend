@@ -63,7 +63,7 @@ async function upsertDraft(draftId, data) {
 // completed, this row simply remains a Draft for follow-up.
 async function register(req, res) {
     try {
-        const { draftId, fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, residenceDocType } = req.body;
+        const { draftId, fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, residenceDocType, specialPlanId } = req.body;
         if (!draftId) {
             return res.status(400).json({ success: false, message: "draftId is required" });
         }
@@ -78,6 +78,7 @@ async function register(req, res) {
             state,
             pincode,
             planDuration: planDuration ? parseInt(planDuration) : undefined,
+            specialPlanId: specialPlanId === "" ? null : specialPlanId,
             houseType,
             residenceDocType,
             // Fall back to undefined (not null) so re-submitting a resumed draft
@@ -107,7 +108,7 @@ async function register(req, res) {
 }
 async function saveDraft(req, res) {
     try {
-        const { draftId, fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, residenceDocType } = req.body;
+        const { draftId, fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, residenceDocType, specialPlanId } = req.body;
         if (!draftId) {
             return res.status(400).json({ success: false, message: "draftId is required" });
         }
@@ -121,6 +122,8 @@ async function saveDraft(req, res) {
             state,
             pincode,
             planDuration: planDuration ? parseInt(planDuration) : undefined,
+            // "" means a standard plan, and clears an offer saved on this draft earlier.
+            specialPlanId: specialPlanId === "" ? null : specialPlanId,
             houseType,
             residenceDocType
         };

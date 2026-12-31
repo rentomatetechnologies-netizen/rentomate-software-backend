@@ -59,6 +59,9 @@ export async function applyPlanChange(input: ApplyPlanChangeInput) {
       planDuration: newPlanDuration,
       rentalPlanDuration: newPlanDuration,
       rentalAmount: newPlan.monthlyRent,
+      // They are on a standard plan now.
+      specialPlanName: null,
+      firstMonthRent: null,
       securityDepositAmount: isTopUp ? oldDeposit + Math.round(recordedAmount) : newDeposit,
       planEndDate,
       // One-time proof for this specific downgrade — clear both so the next

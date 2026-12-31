@@ -21,24 +21,41 @@ async function createOrder(req, res) {
         const { notes, rentalPlanDuration } = req.body;
         const draftId = req.body.draftId ?? notes?.draftId;
         let amount;
-        let orderNotes = notes || {};
+        let orderNotes = {};
         if (draftId) {
             const draft = await prisma_1.prisma.customerDraft.findUnique({ where: { id: draftId } });
             if (!draft || !draft.planDuration) {
                 return res.status(400).json({ success: false, message: "Registration draft not found or incomplete" });
             }
-            const plan = await (0, planPricing_1.getPlanPricing)(draft.planDuration);
+            // The form says which variant it is showing, so a customer is never
+            // charged a price other than the one on their screen.
+            const { specialPlanId } = req.body;
+            if (typeof specialPlanId === "string" && (specialPlanId || null) !== draft.specialPlanId) {
+                draft.specialPlanId = specialPlanId || null;
+                await prisma_1.prisma.customerDraft.update({ where: { id: draftId }, data: { specialPlanId: draft.specialPlanId } });
+            }
+            const plan = await (0, planPricing_1.quoteForDraft)(draft);
+            if (!plan) {
+                return res.status(400).json({ success: false, code: "OFFER_ENDED", message: "This special offer has ended. The regular price now applies." });
+            }
             amount = plan.securityDeposit;
-            // The rent quoted at this moment, so finalizeRegistration locks in the
-            // same figure even if the price is edited before the payment lands.
-            orderNotes = { ...orderNotes, draftId, monthlyRent: String(plan.monthlyRent) };
+            // The terms quoted at this moment, so finalizeRegistration locks in the
+            // same figures even if prices change before the payment lands. Notes sent
+            // by the browser are never copied here, since these set the rent.
+            orderNotes = {
+                draftId,
+                planDuration: String(plan.planDuration),
+                monthlyRent: String(plan.monthlyRent),
+                ...(plan.specialPlanName ? { specialPlanName: plan.specialPlanName } : {}),
+                ...(plan.firstMonthRent !== null ? { firstMonthRent: String(plan.firstMonthRent) } : {})
+            };
         }
         else if (rentalPlanDuration) {
             const customer = req.body.customerId
                 ? await prisma_1.prisma.customer.findUnique({ where: { id: req.body.customerId } })
                 : null;
             amount = customer
-                ? await (0, planPricing_1.rentFor)(customer, rentalPlanDuration)
+                ? await (0, planPricing_1.rentDueNow)(customer, rentalPlanDuration)
                 : (await (0, planPricing_1.getPlanPricing)(rentalPlanDuration)).monthlyRent;
             // Lets the order.paid webhook record this rent even if the browser
             // never reports back.
@@ -189,7 +206,7 @@ async function verifyAutopaySetup(req, res) {
         });
         const { invoice } = await (0, autopay_service_1.activateRentalCycle)(customerId, {
             rentalPlanDuration,
-            rentalAmount: await (0, planPricing_1.rentFor)(customer, rentalPlanDuration),
+            rentalAmount: await (0, planPricing_1.rentDueNow)(customer, rentalPlanDuration),
             transactionId: razorpay_payment_id,
             paymentMethod: "Razorpay"
         });

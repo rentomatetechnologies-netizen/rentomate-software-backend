@@ -4,7 +4,7 @@ import { razorpay } from "../config/razorpay";
 import { verifyRazorpaySignature, verifyRazorpaySubscriptionSignature } from "../services/payment.service";
 import { activateRentalCycle, createAutopaySubscription } from "../services/autopay.service";
 import { finalizeRegistration } from "../services/registration.service";
-import { getPlanPricing, rentFor } from "../utils/planPricing";
+import { getPlanPricing, quoteForDraft, rentDueNow } from "../utils/planPricing";
 
 // The amount is never taken from the client — it's a financial document
 // (deposit or rent), so it's derived here from the plan duration via
@@ -17,23 +17,40 @@ export async function createOrder(req: Request, res: Response): Promise<any> {
     const draftId = req.body.draftId ?? notes?.draftId;
 
     let amount: number;
-    let orderNotes = notes || {};
+    let orderNotes: Record<string, string> = {};
     if (draftId) {
       const draft = await prisma.customerDraft.findUnique({ where: { id: draftId } });
       if (!draft || !draft.planDuration) {
         return res.status(400).json({ success: false, message: "Registration draft not found or incomplete" });
       }
-      const plan = await getPlanPricing(draft.planDuration);
+      // The form says which variant it is showing, so a customer is never
+      // charged a price other than the one on their screen.
+      const { specialPlanId } = req.body;
+      if (typeof specialPlanId === "string" && (specialPlanId || null) !== draft.specialPlanId) {
+        draft.specialPlanId = specialPlanId || null;
+        await prisma.customerDraft.update({ where: { id: draftId }, data: { specialPlanId: draft.specialPlanId } });
+      }
+      const plan = await quoteForDraft(draft);
+      if (!plan) {
+        return res.status(400).json({ success: false, code: "OFFER_ENDED", message: "This special offer has ended. The regular price now applies." });
+      }
       amount = plan.securityDeposit;
-      // The rent quoted at this moment, so finalizeRegistration locks in the
-      // same figure even if the price is edited before the payment lands.
-      orderNotes = { ...orderNotes, draftId, monthlyRent: String(plan.monthlyRent) };
+      // The terms quoted at this moment, so finalizeRegistration locks in the
+      // same figures even if prices change before the payment lands. Notes sent
+      // by the browser are never copied here, since these set the rent.
+      orderNotes = {
+        draftId,
+        planDuration: String(plan.planDuration),
+        monthlyRent: String(plan.monthlyRent),
+        ...(plan.specialPlanName ? { specialPlanName: plan.specialPlanName } : {}),
+        ...(plan.firstMonthRent !== null ? { firstMonthRent: String(plan.firstMonthRent) } : {})
+      };
     } else if (rentalPlanDuration) {
       const customer = req.body.customerId
         ? await prisma.customer.findUnique({ where: { id: req.body.customerId } })
         : null;
       amount = customer
-        ? await rentFor(customer, rentalPlanDuration)
+        ? await rentDueNow(customer, rentalPlanDuration)
         : (await getPlanPricing(rentalPlanDuration)).monthlyRent;
       // Lets the order.paid webhook record this rent even if the browser
       // never reports back.
@@ -207,7 +224,7 @@ export async function verifyAutopaySetup(req: Request, res: Response): Promise<a
 
     const { invoice } = await activateRentalCycle(customerId, {
       rentalPlanDuration,
-      rentalAmount: await rentFor(customer, rentalPlanDuration),
+      rentalAmount: await rentDueNow(customer, rentalPlanDuration),
       transactionId: razorpay_payment_id,
       paymentMethod: "Razorpay"
     });

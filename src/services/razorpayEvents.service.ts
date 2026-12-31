@@ -1,4 +1,6 @@
 import { prisma } from "../config/prisma";
+import { razorpay } from "../config/razorpay";
+import { isFirstMonthOfferDue } from "../utils/planPricing";
 import { markPaymentLinkPaid } from "./paymentLink.service";
 import { finalizeRegistration } from "./registration.service";
 import { activateRentalCycle } from "./autopay.service";
@@ -167,6 +169,34 @@ const onSubscriptionCharged: Handler = async (payload) => {
   await resolveAlerts("PAYMENT_FAILED", payment.order_id);
 };
 
+// The customer approved the mandate. Only matters for a discounted first
+// month: its upfront payment isn't guaranteed to arrive as
+// subscription.charged, so it is recorded here in case the browser closed
+// before calling /subscription/autopay/verify. Any other mandate is charged
+// immediately and handled by onSubscriptionCharged.
+const onSubscriptionAuthenticated: Handler = async (payload) => {
+  const subscription = entity(payload, "subscription");
+  if (!subscription?.id) return;
+  const customer = await prisma.customer.findUnique({ where: { razorpaySubscriptionId: subscription.id } });
+  if (!customer || !isFirstMonthOfferDue(customer)) return;
+
+  let paymentId: string | undefined = entity(payload, "payment")?.id;
+  if (!paymentId) {
+    const invoices: any = await razorpay.invoices.all({ subscription_id: subscription.id } as any);
+    paymentId = invoices.items?.find((i: any) => i.status === "paid" && i.payment_id)?.payment_id;
+  }
+  // Fail so Razorpay retries, rather than losing the payment.
+  if (!paymentId) throw new Error(`No upfront payment found yet for subscription ${subscription.id}`);
+
+  await prisma.customer.update({ where: { id: customer.id }, data: { autopayStatus: "ACTIVE" } });
+  await activateRentalCycle(customer.id, {
+    rentalPlanDuration: Number(subscription.notes?.rentalPlanDuration) || customer.planDuration,
+    rentalAmount: customer.firstMonthRent!,
+    transactionId: paymentId,
+    paymentMethod: "Razorpay"
+  });
+};
+
 const onPaymentFailed: Handler = async (payload, eventAt) => {
   const payment = entity(payload, "payment");
   if (!payment?.id) return;
@@ -253,6 +283,7 @@ const HANDLERS: Record<string, Handler> = {
   "payment_link.paid": onPaymentLinkPaid,
   "payment_link.expired": onPaymentLinkExpired,
   "payment.failed": onPaymentFailed,
+  "subscription.authenticated": onSubscriptionAuthenticated,
   "subscription.activated": setAutopayStatus("ACTIVE"),
   "subscription.charged": onSubscriptionCharged,
   "subscription.pending": onSubscriptionPending,
