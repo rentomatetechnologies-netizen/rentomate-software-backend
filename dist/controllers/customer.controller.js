@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.findOwnedCustomer = findOwnedCustomer;
 exports.register = register;
 exports.saveDraft = saveDraft;
 exports.getDraft = getDraft;
@@ -12,16 +13,35 @@ const prisma_1 = require("../config/prisma");
 const fileUrl_1 = require("../utils/fileUrl");
 const autopay_service_1 = require("../services/autopay.service");
 const refund_service_1 = require("../services/refund.service");
+const requireCustomer_1 = require("../middlewares/requireCustomer");
+// Loads a customer only if it belongs to the mobile number this request's
+// OTP token was issued for. A customer someone else owns is reported as
+// "not found", so ids can't be probed.
+async function findOwnedCustomer(res, customerId) {
+    if (typeof customerId !== "string" || !customerId)
+        return null;
+    const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
+    return customer && (0, requireCustomer_1.ownsMobile)(res, customer.mobileNumber) ? customer : null;
+}
 // Shared by saveDraft (autosave while typing) and register (the final
 // "submit registration" step, which now also just writes a draft — a
 // Customer row is only ever created once payment succeeds, in verifyPayment).
 // Keeps the "one draft per mobile number" and "mobile numbers/emails are
 // only checked against real Customers" rules in one place.
-async function upsertDraft(draftId, data) {
+//
+// `data.mobileNumber` is always the OTP-verified number (callers take it from
+// the token, never the request body), and a draft id that already belongs to
+// a different number is refused — otherwise anyone could overwrite, delete
+// or read back someone else's draft just by knowing its id or mobile number.
+async function upsertDraft(res, draftId, data) {
     const mobileNumber = data.mobileNumber ?? undefined;
     const email = data.email ?? undefined;
+    const draftById = await prisma_1.prisma.customerDraft.findUnique({ where: { id: draftId } });
+    if (draftById?.mobileNumber && !(0, requireCustomer_1.ownsMobile)(res, draftById.mobileNumber)) {
+        return { status: "forbidden" };
+    }
     if (mobileNumber) {
-        const existingCustomer = await prisma_1.prisma.customer.findUnique({ where: { mobileNumber } });
+        const existingCustomer = await prisma_1.prisma.customer.findFirst({ where: { mobileNumber: { in: (0, requireCustomer_1.mobileVariants)(mobileNumber) } } });
         if (existingCustomer) {
             return { status: "customer_exists" };
         }
@@ -64,13 +84,13 @@ async function upsertDraft(draftId, data) {
 async function register(req, res) {
     try {
         const { draftId, fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, residenceDocType, specialPlanId } = req.body;
-        if (!draftId) {
+        if (!draftId || typeof draftId !== "string") {
             return res.status(400).json({ success: false, message: "draftId is required" });
         }
         const files = req.files;
         const data = {
             fullName,
-            mobileNumber,
+            mobileNumber: res.locals.customerMobile,
             email,
             addressLine1,
             addressLine2: addressLine2 || null,
@@ -89,7 +109,10 @@ async function register(req, res) {
             panBackImageUrl: (0, fileUrl_1.buildFileUrl)(files, "panBackFile") ?? undefined,
             residenceDocUrl: (0, fileUrl_1.buildFileUrl)(files, "residenceFile") ?? undefined
         };
-        const result = await upsertDraft(draftId, data);
+        const result = await upsertDraft(res, draftId, data);
+        if (result.status === "forbidden") {
+            return res.status(403).json({ success: false, message: "This registration belongs to a different mobile number." });
+        }
         if (result.status === "customer_exists") {
             return res.status(400).json({ success: false, message: "A customer with this mobile number is already registered." });
         }
@@ -109,12 +132,12 @@ async function register(req, res) {
 async function saveDraft(req, res) {
     try {
         const { draftId, fullName, mobileNumber, email, addressLine1, addressLine2, city, state, pincode, planDuration, houseType, residenceDocType, specialPlanId } = req.body;
-        if (!draftId) {
+        if (!draftId || typeof draftId !== "string") {
             return res.status(400).json({ success: false, message: "draftId is required" });
         }
         const data = {
             fullName,
-            mobileNumber,
+            mobileNumber: res.locals.customerMobile,
             email,
             addressLine1,
             addressLine2,
@@ -127,7 +150,10 @@ async function saveDraft(req, res) {
             houseType,
             residenceDocType
         };
-        const result = await upsertDraft(draftId, data);
+        const result = await upsertDraft(res, draftId, data);
+        if (result.status === "forbidden") {
+            return res.status(403).json({ success: false, message: "This registration belongs to a different mobile number." });
+        }
         if (result.status === "customer_exists") {
             return res.status(409).json({
                 success: false,
@@ -142,7 +168,8 @@ async function saveDraft(req, res) {
                 message: "This email is already registered."
             });
         }
-        res.json({ success: true, draft: result.draft, resumedDraftId: result.resumedDraftId });
+        // Only ids go back — autosave doesn't need the stored draft echoed.
+        res.json({ success: true, draftId: result.draft.id, resumedDraftId: result.resumedDraftId });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -151,7 +178,9 @@ async function saveDraft(req, res) {
 async function getDraft(req, res) {
     try {
         const draft = await prisma_1.prisma.customerDraft.findUnique({ where: { id: req.params.draftId } });
-        if (!draft) {
+        // A draft saved before a mobile number was entered has no owner yet, so
+        // the (unguessable) id alone is enough to resume it.
+        if (!draft || (draft.mobileNumber && !(0, requireCustomer_1.ownsMobile)(res, draft.mobileNumber))) {
             return res.status(404).json({ success: false, message: "Draft not found" });
         }
         res.json({ success: true, draft });
@@ -164,7 +193,12 @@ async function getDraft(req, res) {
 // customer types their mobile number, even without a `?draft=<id>` link.
 async function getDraftByMobile(req, res) {
     try {
-        const draft = await prisma_1.prisma.customerDraft.findUnique({ where: { mobileNumber: req.params.mobileNumber } });
+        if (!(0, requireCustomer_1.ownsMobile)(res, req.params.mobileNumber)) {
+            return res.status(403).json({ success: false, message: "You can only look up your own verified mobile number." });
+        }
+        const draft = await prisma_1.prisma.customerDraft.findFirst({
+            where: { mobileNumber: { in: (0, requireCustomer_1.mobileVariants)(res.locals.customerMobile) } }
+        });
         if (!draft) {
             return res.status(404).json({ success: false, message: "Draft not found" });
         }
@@ -176,16 +210,11 @@ async function getDraftByMobile(req, res) {
 }
 async function getCustomerByMobile(req, res) {
     try {
-        const { mobileNumber } = req.params;
-        const mobileWithoutCode = mobileNumber.replace(/^\+91/, "");
+        if (!(0, requireCustomer_1.ownsMobile)(res, req.params.mobileNumber)) {
+            return res.status(403).json({ success: false, message: "You can only look up your own verified mobile number." });
+        }
         const customer = await prisma_1.prisma.customer.findFirst({
-            where: {
-                OR: [
-                    { mobileNumber: mobileNumber },
-                    { mobileNumber: mobileWithoutCode },
-                    { mobileNumber: `+91${mobileWithoutCode}` }
-                ]
-            },
+            where: { mobileNumber: { in: (0, requireCustomer_1.mobileVariants)(res.locals.customerMobile) } },
             orderBy: {
                 createdAt: 'desc'
             }
@@ -211,7 +240,7 @@ async function requestReturn(req, res) {
         if (bankAccountNumber !== bankAccountNumberConfirm) {
             return res.status(400).json({ success: false, message: "Account number and confirmation do not match" });
         }
-        const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
+        const customer = await findOwnedCustomer(res, customerId);
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
         }
@@ -258,7 +287,7 @@ async function updateBankDetails(req, res) {
         if (bankAccountNumber !== bankAccountNumberConfirm) {
             return res.status(400).json({ success: false, message: "Account number and confirmation do not match" });
         }
-        const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
+        const customer = await findOwnedCustomer(res, customerId);
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
         }
@@ -280,7 +309,7 @@ async function closeAccount(req, res) {
         if (!customerId) {
             return res.status(400).json({ success: false, message: "customerId is required" });
         }
-        const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
+        const customer = await findOwnedCustomer(res, customerId);
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
         }

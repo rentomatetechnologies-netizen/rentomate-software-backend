@@ -4,23 +4,30 @@ import { razorpay } from "../config/razorpay";
 import { verifyRazorpaySignature, verifyRazorpaySubscriptionSignature } from "../services/payment.service";
 import { activateRentalCycle, createAutopaySubscription } from "../services/autopay.service";
 import { finalizeRegistration } from "../services/registration.service";
-import { getPlanPricing, quoteForDraft, rentDueNow } from "../utils/planPricing";
+import { quoteForDraft, rentDueNow } from "../utils/planPricing";
+import { ownsMobile } from "../middlewares/requireCustomer";
+import { findOwnedCustomer } from "./customer.controller";
 
 // The amount is never taken from the client — it's a financial document
 // (deposit or rent), so it's derived here from the plan duration via
 // planPricing.ts, the one place those prices are read. Two callers today:
 // the registration flow (draftId — deposit, priced off the draft's chosen
-// plan) and the rent-payment flow (rentalPlanDuration — monthly rent).
+// plan) and the rent-payment flow (customerId — monthly rent, priced off the
+// customer's own plan, not a plan length the browser picks).
+//
+// The order's notes are built here too (never copied from the request), and
+// the verify endpoints check against them, so a payment made for one
+// draft/customer/plan can't be replayed to credit a different one.
 export async function createOrder(req: Request, res: Response): Promise<any> {
   try {
-    const { notes, rentalPlanDuration } = req.body;
+    const { notes, customerId } = req.body;
     const draftId = req.body.draftId ?? notes?.draftId;
 
     let amount: number;
-    let orderNotes: Record<string, string> = {};
+    let orderNotes: Record<string, string>;
     if (draftId) {
-      const draft = await prisma.customerDraft.findUnique({ where: { id: draftId } });
-      if (!draft || !draft.planDuration) {
+      const draft = await prisma.customerDraft.findUnique({ where: { id: String(draftId) } });
+      if (!draft || !draft.planDuration || !ownsMobile(res, draft.mobileNumber)) {
         return res.status(400).json({ success: false, message: "Registration draft not found or incomplete" });
       }
       // The form says which variant it is showing, so a customer is never
@@ -28,7 +35,7 @@ export async function createOrder(req: Request, res: Response): Promise<any> {
       const { specialPlanId } = req.body;
       if (typeof specialPlanId === "string" && (specialPlanId || null) !== draft.specialPlanId) {
         draft.specialPlanId = specialPlanId || null;
-        await prisma.customerDraft.update({ where: { id: draftId }, data: { specialPlanId: draft.specialPlanId } });
+        await prisma.customerDraft.update({ where: { id: draft.id }, data: { specialPlanId: draft.specialPlanId } });
       }
       const plan = await quoteForDraft(draft);
       if (!plan) {
@@ -39,24 +46,25 @@ export async function createOrder(req: Request, res: Response): Promise<any> {
       // same figures even if prices change before the payment lands. Notes sent
       // by the browser are never copied here, since these set the rent.
       orderNotes = {
-        draftId,
+        purpose: "REGISTRATION",
+        draftId: draft.id,
         planDuration: String(plan.planDuration),
         monthlyRent: String(plan.monthlyRent),
         ...(plan.specialPlanName ? { specialPlanName: plan.specialPlanName } : {}),
         ...(plan.firstMonthRent !== null ? { firstMonthRent: String(plan.firstMonthRent) } : {})
       };
-    } else if (rentalPlanDuration) {
-      const customer = req.body.customerId
-        ? await prisma.customer.findUnique({ where: { id: req.body.customerId } })
-        : null;
-      amount = customer
-        ? await rentDueNow(customer, rentalPlanDuration)
-        : (await getPlanPricing(rentalPlanDuration)).monthlyRent;
+    } else if (customerId) {
+      const customer = await findOwnedCustomer(res, customerId);
+      if (!customer) {
+        return res.status(404).json({ success: false, message: "Customer not found" });
+      }
+      const rentalPlanDuration = customer.planDuration;
+      amount = await rentDueNow(customer, rentalPlanDuration);
       // Lets the order.paid webhook record this rent even if the browser
       // never reports back.
-      orderNotes = customer ? { customerId: customer.id, rentalPlanDuration: String(rentalPlanDuration) } : {};
+      orderNotes = { purpose: "RENT", customerId: customer.id, rentalPlanDuration: String(rentalPlanDuration) };
     } else {
-      return res.status(400).json({ success: false, message: "draftId or rentalPlanDuration is required" });
+      return res.status(400).json({ success: false, message: "draftId or customerId is required" });
     }
 
     const options = {
@@ -104,6 +112,9 @@ export async function verifyPayment(req: Request, res: Response): Promise<any> {
     if (result.status === "draft_not_found") {
       return res.status(404).json({ success: false, message: "Registration draft not found. Please fill the form again." });
     }
+    if (result.status === "order_mismatch") {
+      return res.status(400).json({ success: false, message: "This payment does not match your registration. Please contact support." });
+    }
     if (result.status === "incomplete") {
       return res.status(400).json({ success: false, message: "Registration details are incomplete." });
     }
@@ -130,12 +141,28 @@ export async function verifyPayment(req: Request, res: Response): Promise<any> {
 
 export async function verifyRentalPayment(req: Request, res: Response): Promise<any> {
   try {
-    const { customerId, rentalPlanDuration, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+    const { customerId, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
     const isValid = verifyRazorpaySignature(razorpay_order_id, razorpay_payment_id, razorpay_signature);
 
     if (!isValid) {
       return res.status(400).json({ success: false, message: "Invalid signature sent!" });
+    }
+
+    const customer = await findOwnedCustomer(res, customerId);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: "Customer not found" });
+    }
+
+    // The plan and customer this payment counts for come from the order
+    // createOrder made (read back from Razorpay), never from this request —
+    // so a cheaper plan's payment can't be claimed as another plan's rent,
+    // nor one customer's payment credited to someone else.
+    const order = await razorpay.orders.fetch(razorpay_order_id);
+    const orderNotes = (order.notes ?? {}) as Record<string, string>;
+    const rentalPlanDuration = Number(orderNotes.rentalPlanDuration);
+    if (orderNotes.customerId !== customer.id || !rentalPlanDuration) {
+      return res.status(400).json({ success: false, message: "This payment does not match your account. Please contact support." });
     }
 
     // A valid signature only proves this order_id/payment_id pair genuinely
@@ -151,43 +178,35 @@ export async function verifyRentalPayment(req: Request, res: Response): Promise<
       return res.status(400).json({ success: false, message: `Payment not captured (status: ${payment.status}). No receipt was created.` });
     }
 
-    let invoiceId: string | undefined;
-    if (customerId) {
-      // Record what this order actually charged, not today's price.
-      const order = await razorpay.orders.fetch(razorpay_order_id);
-      const { invoice } = await activateRentalCycle(customerId, {
-        rentalPlanDuration,
-        rentalAmount: Number(order.amount) / 100,
-        transactionId: razorpay_payment_id,
-        orderId: razorpay_order_id,
-        paymentMethod: "Razorpay"
-      });
-      invoiceId = invoice.id;
-    }
-    return res.json({ success: true, message: "Rental Payment verified successfully", invoiceId });
+    const { invoice } = await activateRentalCycle(customer.id, {
+      rentalPlanDuration,
+      // What this order actually charged, not today's price.
+      rentalAmount: Number(order.amount) / 100,
+      transactionId: razorpay_payment_id,
+      orderId: razorpay_order_id,
+      paymentMethod: "Razorpay"
+    });
+    return res.json({ success: true, message: "Rental Payment verified successfully", invoiceId: invoice.id });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 }
 
 // Step 1 of setting up rent autopay: creates the Razorpay Plan + Subscription
-// for this customer's chosen rental plan and returns the subscription id, so
+// for this customer's rental plan and returns the subscription id, so
 // the frontend can open Razorpay Checkout in subscription mode (the customer
 // authorizes the mandate via GPay/PhonePe/Paytm/any UPI app, card, or NACH).
 export async function setupAutopay(req: Request, res: Response): Promise<any> {
   try {
-    const { customerId, rentalPlanDuration } = req.body;
+    const { customerId } = req.body;
 
-    if (!customerId || !rentalPlanDuration) {
-      return res.status(400).json({ success: false, message: "customerId and rentalPlanDuration are required" });
-    }
-
-    const customer = await prisma.customer.findUnique({ where: { id: customerId } });
+    const customer = await findOwnedCustomer(res, customerId);
     if (!customer) {
       return res.status(404).json({ success: false, message: "Customer not found" });
     }
 
-    const subscription = await createAutopaySubscription(customerId, rentalPlanDuration);
+    // Priced off the customer's own plan, not a plan length sent by the browser.
+    const subscription = await createAutopaySubscription(customer.id, customer.planDuration);
     res.json({ success: true, subscriptionId: subscription.id });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -202,7 +221,6 @@ export async function verifyAutopaySetup(req: Request, res: Response): Promise<a
   try {
     const {
       customerId,
-      rentalPlanDuration,
       razorpay_payment_id,
       razorpay_subscription_id,
       razorpay_signature
@@ -213,16 +231,28 @@ export async function verifyAutopaySetup(req: Request, res: Response): Promise<a
       return res.status(400).json({ success: false, message: "Invalid signature sent!" });
     }
 
-    if (!customerId) {
-      return res.status(400).json({ success: false, message: "customerId is required" });
+    const customer = await findOwnedCustomer(res, customerId);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: "Customer not found" });
     }
 
-    const customer = await prisma.customer.update({
-      where: { id: customerId },
+    // The subscription must be the one setupAutopay created for THIS
+    // customer — otherwise a mandate payment could be replayed onto another
+    // account, or reused to extend the same account more than once.
+    if (!customer.razorpaySubscriptionId || customer.razorpaySubscriptionId !== razorpay_subscription_id) {
+      return res.status(400).json({ success: false, message: "This autopay mandate does not match your account." });
+    }
+
+    const subscription = await razorpay.subscriptions.fetch(razorpay_subscription_id);
+    const subNotes = (subscription.notes ?? {}) as Record<string, string>;
+    const rentalPlanDuration = Number(subNotes.rentalPlanDuration) || customer.planDuration;
+
+    await prisma.customer.update({
+      where: { id: customer.id },
       data: { autopayStatus: "ACTIVE" }
     });
 
-    const { invoice } = await activateRentalCycle(customerId, {
+    const { invoice } = await activateRentalCycle(customer.id, {
       rentalPlanDuration,
       rentalAmount: await rentDueNow(customer, rentalPlanDuration),
       transactionId: razorpay_payment_id,

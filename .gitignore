@@ -6,3 +6,6 @@ node_modules
 
 # Uploaded documents (Aadhar/PAN/residence proof) live outside the repo (see UPLOAD_DIR in .env)
 uploads/
+
+# Secrets file (this project loads `env` when `.env` is absent)
+/env

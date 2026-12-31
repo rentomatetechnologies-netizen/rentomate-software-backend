@@ -5,7 +5,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.env = void 0;
 const dotenv_1 = __importDefault(require("dotenv"));
-dotenv_1.default.config();
+const node_fs_1 = require("node:fs");
+// This project currently stores its variables in `env`. Prefer a conventional
+// `.env` when present, otherwise load that existing file.
+dotenv_1.default.config({ path: (0, node_fs_1.existsSync)(".env") ? ".env" : "env", quiet: true });
 function required(name) {
     const value = process.env[name];
     if (!value) {
@@ -30,7 +33,14 @@ exports.env = {
     databaseUrl: required("DATABASE_URL"),
     uploadDir: required("UPLOAD_DIR"),
     baseUrl: required("BASE_URL"),
-    corsOrigin: process.env.CORS_ORIGIN || "*",
+    // Number of reverse-proxy hops in front of the app (e.g. "1" behind
+    // nginx/Render/Heroku). Needed so req.ip — used by the rate limiters — is
+    // the real client IP rather than the proxy's. Unset = not behind a proxy.
+    trustProxy: process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY : false,
+    corsOrigins: (process.env.CORS_ORIGIN || "*")
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean),
     twilio: {
         accountSid: required("TWILIO_ACCOUNT_SID"),
         authToken: required("TWILIO_AUTH_TOKEN"),
@@ -51,6 +61,12 @@ exports.env = {
         password: required("ADMIN_PASSWORD"),
         jwtSecret: required("ADMIN_JWT_SECRET"),
         mobile: required("ADMIN_MOBILE"),
+    },
+    customer: {
+        // Signs the short-lived token a customer gets after OTP verification.
+        // Falls back to the admin secret so existing deployments keep booting;
+        // the two token kinds are still kept apart by their JWT audience.
+        jwtSecret: process.env.CUSTOMER_JWT_SECRET || required("ADMIN_JWT_SECRET"),
     },
 };
 //# sourceMappingURL=env.js.map

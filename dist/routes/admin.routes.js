@@ -8,8 +8,11 @@ const invoice_controller_1 = require("../controllers/invoice.controller");
 const returnProcess_controller_1 = require("../controllers/returnProcess.controller");
 const locationChange_controller_1 = require("../controllers/locationChange.controller");
 const alert_controller_1 = require("../controllers/alert.controller");
+const file_controller_1 = require("../controllers/file.controller");
+const rateLimit_1 = require("../middlewares/rateLimit");
 const router = (0, express_1.Router)();
-router.post("/admin/login", admin_controller_1.login);
+router.post("/admin/login", (0, rateLimit_1.rateLimit)({ windowMs: 15 * 60 * 1000, max: 10, key: (0, rateLimit_1.byIp)("admin-login"), message: "Too many login attempts. Please try again in 15 minutes." }), admin_controller_1.login);
+router.get("/admin/files/:filename", requireAdmin_1.requireAdmin, file_controller_1.serveUploadedFile);
 router.get("/admin/stats", requireAdmin_1.requireAdmin, admin_controller_1.getStats);
 router.get("/admin/customers", requireAdmin_1.requireAdmin, admin_controller_1.listCustomers);
 router.post("/admin/customers", requireAdmin_1.requireAdmin, upload_middleware_1.upload.fields([

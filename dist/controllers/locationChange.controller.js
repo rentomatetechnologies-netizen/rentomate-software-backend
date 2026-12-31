@@ -5,6 +5,7 @@ exports.listLocationChangeRequests = listLocationChangeRequests;
 exports.reviewLocationChangeRequest = reviewLocationChangeRequest;
 const prisma_1 = require("../config/prisma");
 const fileUrl_1 = require("../utils/fileUrl");
+const customer_controller_1 = require("./customer.controller");
 async function submitLocationChange(req, res) {
     try {
         const { customerId, newFullAddress, newCity, newDistrict, newState, newPincode, newResidenceStatus, proofType, reason, } = req.body;
@@ -14,9 +15,7 @@ async function submitLocationChange(req, res) {
         if (!newFullAddress || !newCity || !newDistrict || !newState || !newPincode || !newResidenceStatus || !proofType || !reason) {
             return res.status(400).json({ success: false, message: "All fields are required" });
         }
-        const customer = await prisma_1.prisma.customer.findUnique({
-            where: { id: customerId }
-        });
+        const customer = await (0, customer_controller_1.findOwnedCustomer)(res, customerId);
         if (!customer) {
             return res.status(404).json({ success: false, message: "Customer not found" });
         }

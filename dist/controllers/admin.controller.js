@@ -44,15 +44,31 @@ const invoice_service_1 = require("../services/invoice.service");
 const refund_service_1 = require("../services/refund.service");
 const planPricing_1 = require("../utils/planPricing");
 const fileUrl_1 = require("../utils/fileUrl");
+const requireAdmin_1 = require("../middlewares/requireAdmin");
+const crypto_1 = __importDefault(require("crypto"));
+function safeEqual(a, b) {
+    const ha = crypto_1.default.createHash("sha256").update(a).digest();
+    const hb = crypto_1.default.createHash("sha256").update(b).digest();
+    return crypto_1.default.timingSafeEqual(ha, hb);
+}
 function login(req, res) {
     const { email, password } = req.body;
     if (!email || !password) {
         return res.status(400).json({ success: false, message: "Email and password are required" });
     }
-    if (email !== env_1.env.admin.email || password !== env_1.env.admin.password) {
+    // Both compared in constant time (hashing first evens out the lengths) and
+    // both always evaluated, so response timing reveals nothing about which
+    // part was wrong or how much of it matched.
+    const emailOk = safeEqual(String(email), env_1.env.admin.email);
+    const passwordOk = safeEqual(String(password), env_1.env.admin.password);
+    if (!emailOk || !passwordOk) {
         return res.status(401).json({ success: false, message: "Invalid credentials" });
     }
-    const token = jsonwebtoken_1.default.sign({ email, role: "admin" }, env_1.env.admin.jwtSecret, { expiresIn: "12h" });
+    const token = jsonwebtoken_1.default.sign({ email, role: "admin" }, env_1.env.admin.jwtSecret, {
+        algorithm: "HS256",
+        audience: requireAdmin_1.ADMIN_TOKEN_AUDIENCE,
+        expiresIn: "12h"
+    });
     res.json({ success: true, token });
 }
 // Second contact number, stored as 10 digits. Accepts spaces, dashes and a
@@ -1130,7 +1146,7 @@ async function requestPayoutOtp(req, res) {
             recipientIdentifierSnapshot = `${customer.bankName || customer.refundBankName || "Bank"} (${maskedAccount})`;
         }
         // Generate unique idempotency key
-        const idempotencyKey = crypto.randomUUID();
+        const idempotencyKey = crypto_1.default.randomUUID();
         // Call Twilio Verify API to send OTP
         const verification = await twilio_1.twilioClient.verify.v2
             .services(env_1.env.twilio.verifyServiceSid)

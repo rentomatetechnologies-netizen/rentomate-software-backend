@@ -5,6 +5,7 @@ exports.downloadCustomerInvoicePdf = downloadCustomerInvoicePdf;
 exports.listCustomerInvoices = listCustomerInvoices;
 const prisma_1 = require("../config/prisma");
 const invoicePdf_service_1 = require("../services/invoicePdf.service");
+const requireCustomer_1 = require("../middlewares/requireCustomer");
 async function sendInvoicePdf(res, invoice) {
     const pdf = await (0, invoicePdf_service_1.renderInvoicePdf)(invoice, invoice.customer);
     res.setHeader("Content-Type", "application/pdf");
@@ -26,7 +27,7 @@ async function downloadInvoicePdf(req, res) {
 async function downloadCustomerInvoicePdf(req, res) {
     try {
         const invoice = await prisma_1.prisma.invoice.findUnique({ where: { id: req.params.invoiceId }, include: { customer: true } });
-        if (!invoice || invoice.customerId !== req.params.customerId) {
+        if (!invoice || invoice.customerId !== req.params.customerId || !(0, requireCustomer_1.ownsMobile)(res, invoice.customer.mobileNumber)) {
             return res.status(404).json({ success: false, message: "Invoice not found" });
         }
         await sendInvoicePdf(res, invoice);

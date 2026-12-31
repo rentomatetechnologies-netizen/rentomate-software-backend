@@ -6,6 +6,7 @@ import { quoteForDraft } from "../utils/planPricing";
 type FinalizeRegistrationResult =
   | { status: "already_finalized"; customer: Awaited<ReturnType<typeof prisma.customer.findFirst>>; invoiceId: string | null }
   | { status: "draft_not_found" }
+  | { status: "order_mismatch" }
   | { status: "incomplete" }
   | { status: "mobile_conflict" }
   | { status: "email_conflict" }
@@ -40,6 +41,36 @@ export async function finalizeRegistration(
     return { status: "incomplete" };
   }
 
+  // The paid order must have been created for THIS draft. Without this, one
+  // payment could be used to register a different draft.
+  const order = await razorpay.orders.fetch(razorpayOrderId);
+  const notes = (order.notes ?? {}) as Record<string, string | undefined>;
+  if (notes.draftId !== draftId) {
+    console.error(`[registration] order ${razorpayOrderId} does not match draft ${draftId}`);
+    return { status: "order_mismatch" };
+  }
+
+  // Lock in the terms this order was created with, so changing the draft's
+  // plan after paying has no effect.
+  const deposit = Number(order.amount) / 100;
+  let monthlyRent = Number(notes.monthlyRent);
+  let planDuration = Number(notes.planDuration) || draft.planDuration;
+  let specialPlanName = notes.specialPlanName ?? null;
+  let firstMonthRent = Number(notes.firstMonthRent) || null;
+  if (!monthlyRent) {
+    // An order created before its terms were stored on it: use the current
+    // price, but only if it matches the deposit that was paid.
+    const plan = await quoteForDraft(draft, { includeEnded: true });
+    if (!plan || plan.securityDeposit !== deposit) {
+      console.error(`[registration] order ${razorpayOrderId} amount does not match draft ${draftId}`);
+      return { status: "order_mismatch" };
+    }
+    monthlyRent = plan.monthlyRent;
+    planDuration = plan.planDuration;
+    specialPlanName = plan.specialPlanName;
+    firstMonthRent = plan.firstMonthRent;
+  }
+
   const existingByMobile = await prisma.customer.findUnique({ where: { mobileNumber: draft.mobileNumber } });
   if (existingByMobile) {
     return { status: "mobile_conflict" };
@@ -67,27 +98,6 @@ export async function finalizeRegistration(
     }
   } catch {
     // Not fatal — the admin can still type the UPI ID in manually later.
-  }
-
-  // Lock in what this order charged and the rent quoted with it. The current
-  // price is only a fallback, for orders created before the note existed or if
-  // Razorpay can't be reached.
-  const order = await razorpay.orders.fetch(razorpayOrderId).catch(() => null);
-  const notes = (order?.notes ?? {}) as Record<string, string | undefined>;
-  let deposit = order ? Number(order.amount) / 100 : 0;
-  let monthlyRent = Number(notes.monthlyRent);
-  let planDuration = Number(notes.planDuration) || draft.planDuration;
-  let specialPlanName = notes.specialPlanName ?? null;
-  let firstMonthRent = Number(notes.firstMonthRent) || null;
-  if (!deposit || !monthlyRent) {
-    // includeEnded: they have already paid, so honour the offer regardless.
-    const plan = await quoteForDraft(draft, { includeEnded: true });
-    if (!plan) throw new Error("The special plan for this registration no longer exists");
-    deposit = deposit || plan.securityDeposit;
-    monthlyRent = plan.monthlyRent;
-    planDuration = plan.planDuration;
-    specialPlanName = plan.specialPlanName;
-    firstMonthRent = plan.firstMonthRent;
   }
 
   const customer = await prisma.customer.create({
